@@ -1,0 +1,2965 @@
+--[[
+    RO-NETRIUM: Murderer Vs Sheriff Duels
+    Powered: Zaycapcay & Exterminate0
+    V5: Paginated Pad Monitor + Cleaned Anti-Player (No Pad Guard / No Server Hop)
+]]
+
+-- // [1] INITIALIZATION & SERVICES
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Uo2iQnNhD/Super-Database/refs/heads/main/Release-Library.luau"))()
+if not Library then warn("[Ro-Netrium] Failed to load library!") return end
+Library.ToggleKey = Enum.KeyCode.RightShift
+
+local Window = Library:CreateWindow({
+    Title = "Ro-Netrium", Subtitle = "Created By Zaycapcay & Exterminate0",
+    Tags = {
+        { Text = "MVSD",    Icon = "gamepad-2", Color = Color3.fromRGB(255,204,0), TextColor = Color3.new(0,0,0) },
+        { Text = "RNET-A10", Icon = "flame",     Color = Color3.fromRGB(255,70,90), TextColor = Color3.new(1,1,1) },
+        { Text = "NEW PATCH", Icon = "shield", Color = Color3.fromRGB(46,230,110), TextColor = Color3.new(0,0,0) },
+    },
+    QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
+    ConfirmTitle = "Ro-Netrium", ConfirmSubtitle = "Close Ro-Netrium? Unsaved changes will be lost.",
+})
+if not Window then return end
+
+-- // [1b] DEFAULT THEME = BLOOD MOON
+pcall(function() Library:SetTheme("Blood Moon") end)
+pcall(function()
+    local tp = Library._elements and Library._elements["RoNet_ThemePreset"]
+    if tp and tp.Object and tp.Object.Set then tp.Object:Set("Blood Moon") end
+    local rb = Library._elements and Library._elements["RoNet_Rainbow"]
+    if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
+end)
+
+Library:Notify("Ro-Netrium V5 Successfully Loaded!", 5, "Ro-Netrium", "info")
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Debris = game:GetService("Debris")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local VirtualUser = game:GetService("VirtualUser")
+local TweenService = game:GetService("TweenService")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+local M = Library.Movement
+local IS_MOBILE = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+
+local Remotes = ReplicatedStorage:WaitForChild("Remotes", 5)
+local ShootGun = Remotes and Remotes:FindFirstChild("ShootGun")
+local Stab = Remotes and Remotes:FindFirstChild("Stab")
+local ThrowHit = Remotes and Remotes:FindFirstChild("ThrowHit")
+local ThrowStart = Remotes and Remotes:FindFirstChild("ThrowStart")
+
+-- // [2] CONFIGURATION & STATE
+local S = {
+    AutoShootEnabled = false, AutoShootCooldown = 0.1, WallCheck = true,
+
+    SilentAimEnabled = false,
+    SilentAimPart = "Torso",
+    SilentAimMaxDist = 400,
+    SilentAimWallCheck = true,
+
+    AutoUnanchor = false,
+
+    KillGunEnabled = false, KillKnifeEnabled = false,
+    KillGunDelay = 0.01, KillKnifeDelay = 0.01,
+    KillGunBurst = 5, KillKnifeBurst = 5,
+
+    KillIncludeLobby = true,
+    KillAnyTeam = false,
+    KillSpoofOrigin = true,
+    KillMaxDist = 0,
+    KnifeThrowAssist = true,
+    KnifeReachAssist = false,
+    KnifeReachCooldown = 0.35,
+
+    CrashAllEnabled = false, CrashAllDelay = 0.1,
+
+    LagEnabled = false, LagRemote = "ThrowHit", LagDelay = 0.01, LagBatch = 25,
+
+    BurstMode = false,
+    BatchMode = false,
+
+    AntiLagEnabled = false, AntiLagLimit = 15,
+    AntiLagFX = true, AntiLagSounds = true,
+
+    ESPEnabled = false, ESPNames = true, ESPDistance = true, ESPRange = 300,
+    MovementMode = "Normal",
+
+    AntiAFK = true,
+
+    PadTeleportMode = true,
+    PadSkipOccupied = true,
+    FarmInterval = 1.5,
+    FarmEnabled = { false, false, false, false },
+
+    PadMonitorVisible = true,
+    PadMonitorInterval = 1.0,
+}
+
+local function effGunBurst()   return S.BurstMode and S.KillGunBurst   or 1 end
+local function effKnifeBurst() return S.BurstMode and S.KillKnifeBurst or 1 end
+local function effBatch()      return S.BatchMode and S.LagBatch       or 1 end
+
+-- // [3] UTILITY FUNCTIONS
+local padList, padLast = {}, 0
+local function getPads()
+    if tick() - padLast > 5 then
+        padList = {}
+        for _, d in ipairs(Workspace:GetDescendants()) do
+            if d:IsA("BasePart") and d.Name:lower():find("pad") then table.insert(padList, d) end
+        end
+        padLast = tick()
+    end
+    return padList
+end
+
+local function nearPad(pos)
+    for _, pad in ipairs(getPads()) do
+        if pad and pad.Parent and (pos - pad.Position).Magnitude <= 130 then return true end
+    end
+    return false
+end
+
+local function validTarget(plr)
+    if not plr or plr == LocalPlayer or not plr.Parent then return false end
+    if plr.Team and LocalPlayer.Team and plr.Team == LocalPlayer.Team then return false end
+    local char = plr.Character
+    if not char or not char.Parent or not char:IsDescendantOf(Workspace) then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not hum or hum.Health <= 0 or not root or not root.Parent then return false end
+    if nearPad(root.Position) then return false end
+    return true, root, hum, char
+end
+
+local LOBBY_TEAMS = {
+    lobby = true, choosing = true, choose = true, spectator = true, spectators = true,
+    watching = true, watch = true, waiting = true, wait = true,
+    none = true, afk = true, menu = true, idle = true,
+}
+local function teamOk(p)
+    local t = p.Team
+    if not t then return false end
+    local n = string.lower(tostring(t.Name or ""))
+    if n == "" or LOBBY_TEAMS[n] then return false end
+    return true
+end
+
+local function getRoot()
+    local c = LocalPlayer.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function getHum()
+    local c = LocalPlayer.Character
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function myMatchRoot()
+    if not teamOk(LocalPlayer) then return nil end
+    local char = LocalPlayer.Character
+    if not char or not char:IsDescendantOf(Workspace) then return nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not hum or not root or hum.Health <= 0 then return nil end
+    if nearPad(root.Position) then return nil end
+    return root
+end
+
+local function inMatch()
+    return myMatchRoot() ~= nil
+end
+
+local function killValidTarget(plr)
+    if not plr or plr == LocalPlayer or not plr.Parent then return false end
+    local char = plr.Character
+    if not char or not char.Parent or not char:IsDescendantOf(Workspace) then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not hum or hum.Health <= 0 or not root or not root.Parent then return false end
+    if not S.KillAnyTeam then
+        if plr.Team and LocalPlayer.Team and plr.Team == LocalPlayer.Team then return false end
+    end
+    if not S.KillIncludeLobby then
+        if nearPad(root.Position) then return false end
+    end
+    if S.KillMaxDist and S.KillMaxDist > 0 then
+        local mr = getRoot()
+        if mr and (root.Position - mr.Position).Magnitude > S.KillMaxDist then return false end
+    end
+    return true, root, hum, char
+end
+
+local function isKnife(t)
+    if not t:IsA("Tool") then return false end
+    if t:GetAttribute("ThrowSpeed") ~= nil then return true end
+    local n = string.lower(t.Name)
+    return n:find("knife") or n:find("blade") or n:find("karambit") or n:find("bayonet")
+end
+
+local function isGun(t)
+    if not t:IsA("Tool") then return false end
+    if isKnife(t) then return false end
+    if t:GetAttribute("Cooldown") ~= nil then return true end
+    local n = string.lower(t.Name)
+    return n:find("gun") or n:find("pistol") or n:find("revolver") or n:find("shotgun")
+        or n:find("rifle") or n:find("deagle") or n:find("glock") or n:find("usp") or n:find("awp") or n:find("ak") or n:find("m4")
+end
+
+local function findTool(kind, container)
+    if not container then return nil end
+    for _, t in ipairs(container:GetChildren()) do
+        if t:IsA("Tool") then
+            if kind == "gun" and isGun(t) then return t end
+            if kind == "knife" and isKnife(t) then return t end
+        end
+    end
+    return nil
+end
+
+local function equip(kind)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not hum then return nil end
+    local held = char:FindFirstChildOfClass("Tool")
+    if held then
+        if kind == "gun" and isGun(held) then return held end
+        if kind == "knife" and isKnife(held) then return held end
+    end
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    local t = findTool(kind, char) or findTool(kind, bp)
+    if t then hum:EquipTool(t) return t end
+    return nil
+end
+
+local function heldGun()
+    local char = LocalPlayer.Character
+    local held = char and char:FindFirstChildOfClass("Tool")
+    if held and isGun(held) then return held end
+    return nil
+end
+
+-- // [3d] AUTO EQUIP GUN
+local AutoEquipGun = { Enabled = false, Interval = 0.2 }
+
+task.spawn(function()
+    while true do
+        task.wait(AutoEquipGun.Interval)
+        if Library._destroyed then return end
+        if AutoEquipGun.Enabled then
+            local knifeBusy = S.KillKnifeEnabled or S.CrashAllEnabled
+                or (S.LagEnabled and S.LagRemote ~= "ShootGun")
+            if not knifeBusy and not heldGun() then
+                pcall(equip, "gun")
+            end
+        end
+    end
+end)
+
+-- // [4] VISUALS & EFFECTS
+local function makeSound(id, parent, vol)
+    local s = Instance.new("Sound")
+    s.SoundId = "rbxassetid://" .. tostring(id)
+    s.Volume = vol or 1
+    s.Parent = parent or Workspace
+    s:Play()
+    Debris:AddItem(s, 5)
+    return s
+end
+
+local tracers = {}
+local function makeTracer(a, b)
+    local p = Instance.new("Part")
+    p.Name = "RN_Tracer"
+    p.Anchored = true
+    p.CanCollide = false
+    p.Material = Enum.Material.Neon
+    p.Color = Color3.new(1, 1, 1)
+    p.Size = Vector3.new(0.12, 0.12, (a - b).Magnitude)
+    p.CFrame = CFrame.new(a:Lerp(b, 0.5), b)
+    p.Parent = Workspace
+    table.insert(tracers, p)
+    Debris:AddItem(p, 1.5)
+end
+
+local function clearTracers()
+    for _, p in ipairs(tracers) do if p and p.Parent then p:Destroy() end end
+    tracers = {}
+end
+
+LocalPlayer.CharacterAdded:Connect(function() clearTracers() end)
+
+-- // [5] COMBAT LOGIC
+local function visiblePart(plr)
+    local char = LocalPlayer.Character
+    local tc = plr.Character
+    if not char or not tc then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local origin = root.Position
+
+    local targets = {}
+    local torso = tc:FindFirstChild("UpperTorso") or tc:FindFirstChild("Torso")
+    if torso then targets[#targets + 1] = torso end
+    local hrp = tc:FindFirstChild("HumanoidRootPart")
+    if hrp then targets[#targets + 1] = hrp end
+    local head = tc:FindFirstChild("Head")
+    if head then targets[#targets + 1] = head end
+
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Exclude
+    rp.FilterDescendantsInstances = { char, Camera }
+    rp.IgnoreWater = true
+
+    for _, part in ipairs(targets) do
+        local dir = part.Position - origin
+        if dir.Magnitude > 0.05 then
+            local hit = Workspace:Raycast(origin, dir, rp)
+            if hit and hit.Instance and hit.Instance:IsDescendantOf(tc) then
+                return part, part.Position
+            end
+        end
+    end
+    return nil
+end
+
+local function getBestTarget()
+    local char = LocalPlayer.Character
+    local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return nil, nil, nil end
+
+    local bestPos, bestHit, bestDist
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local ok, rt, hum = validTarget(plr)
+        if ok and hum.Health > 0 then
+            local d = (rt.Position - myRoot.Position).Magnitude
+            if not bestDist or d < bestDist then
+                if S.WallCheck then
+                    local part, pos = visiblePart(plr)
+                    if part then bestPos, bestHit, bestDist = pos, part, d end
+                else
+                    bestPos, bestHit, bestDist = rt.Position, rt, d
+                end
+            end
+        end
+    end
+    return bestPos, bestHit, myRoot
+end
+
+local function fireAtBestTarget()
+    local bestPos, bestHit, myRoot = getBestTarget()
+    if bestPos and bestHit and myRoot then
+        local origin = myRoot.Position
+        makeSound(139527135965700, myRoot, 1)
+        makeTracer(origin, bestPos)
+        if ShootGun then ShootGun:FireServer(origin, bestPos, bestHit, bestPos) end
+        return true
+    end
+    return false
+end
+
+local nextShot = 0
+task.spawn(function()
+    while true do
+        task.wait(0.02)
+        if Library._destroyed then return end
+        if S.AutoShootEnabled and not S.CrashAllEnabled and not S.KillGunEnabled and not S.KillKnifeEnabled then
+            local now = tick()
+            if now >= nextShot then
+                if heldGun() then
+                    if fireAtBestTarget() then nextShot = now + S.AutoShootCooldown
+                    else nextShot = now + 0.1 end
+                end
+            end
+        end
+    end
+end)
+
+local function targetList()
+    local out = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local ok, root = validTarget(plr)
+        if ok then table.insert(out, {player = plr, root = root}) end
+    end
+    return out
+end
+
+-- // [5a] CRASH ALL
+local lagStart = nil
+task.spawn(function()
+    while true do
+        if Library._destroyed then return end
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then lagStart = nil task.wait(0.1)
+        else
+            if S.CrashAllEnabled then
+                local list = targetList()
+                local tool = equip("knife")
+                if tool and #list > 0 then
+                    if not lagStart then lagStart = tick() end
+                    if tick() - lagStart <= 1 then
+                        if ThrowStart then
+                            for _, t in ipairs(list) do
+                                for _ = 1, 105 do
+                                    ThrowStart:FireServer(root.Position, (t.root.Position - root.Position).Unit)
+                                end
+                            end
+                        end
+                        task.wait(S.CrashAllDelay)
+                    else
+                        local n = math.min(#list, 4)
+                        for i = 1, n do
+                            local t = list[i]
+                            if t and t.root and t.root.Parent then
+                                local pos = t.root.Position
+                                if ThrowHit then ThrowHit:FireServer(t.root, pos) end
+                                if Stab then Stab:FireServer(t.root) end
+                            end
+                        end
+                        lagStart = nil
+                        task.wait(0.5)
+                    end
+                else lagStart = nil task.wait(0.1) end
+            else lagStart = nil task.wait(0.1) end
+        end
+    end
+end)
+
+-- // [5b] KILL ALL (NO DISTANCE / LOBBY BYPASS)
+local function killGunPass(burst)
+    if not ShootGun then return end
+    local root = getRoot()
+    if not root then return end
+    equip("gun")
+    local n = burst or effGunBurst()
+    local myPos = root.Position
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local ok, rt, hum = killValidTarget(plr)
+        if ok and hum.Health > 0 then
+            local pos = rt.Position
+            local origin = S.KillSpoofOrigin and pos or myPos
+            for _ = 1, n do
+                pcall(function() ShootGun:FireServer(origin, pos, rt, pos) end)
+            end
+        end
+    end
+end
+
+local function killKnifePass(burst)
+    local root = getRoot()
+    if not root then return end
+    equip("knife")
+    local n = burst or effKnifeBurst()
+    local myPos = root.Position
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local ok, rt, hum = killValidTarget(plr)
+        if ok and hum.Health > 0 then
+            local pos = rt.Position
+            local dir = pos - myPos
+            if dir.Magnitude < 0.05 then dir = Vector3.new(0, 0, -1) end
+            dir = dir.Unit
+            if S.KnifeThrowAssist and ThrowStart then
+                local to = S.KillSpoofOrigin and (pos - dir * 2) or myPos
+                pcall(function() ThrowStart:FireServer(to, dir) end)
+            end
+            for _ = 1, n do
+                if Stab then pcall(function() Stab:FireServer(rt) end) end
+                if ThrowHit then pcall(function() ThrowHit:FireServer(rt, pos) end) end
+            end
+        end
+    end
+end
+
+local lastGunKill, lastKnifeKill = 0, 0
+RunService.Heartbeat:Connect(function()
+    if Library._destroyed then return end
+    if S.CrashAllEnabled then return end
+    local now = os.clock()
+    if S.KillGunEnabled and (now - lastGunKill) >= S.KillGunDelay then
+        lastGunKill = now
+        killGunPass()
+    end
+    if S.KillKnifeEnabled and not S.KillGunEnabled and (now - lastKnifeKill) >= S.KillKnifeDelay then
+        lastKnifeKill = now
+        killKnifePass()
+    end
+end)
+
+-- Knife Reach Assist
+local reachBusy, reachLast = false, 0
+task.spawn(function()
+    while true do
+        task.wait(0.05)
+        if Library._destroyed then return end
+        if S.KillKnifeEnabled and S.KnifeReachAssist and not S.CrashAllEnabled and not reachBusy then
+            if os.clock() - reachLast >= S.KnifeReachCooldown then
+                local list = {}
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    local ok, rt = killValidTarget(plr)
+                    if ok then list[#list + 1] = rt end
+                end
+                local root = getRoot()
+                if #list > 0 and root then
+                    reachBusy = true
+                    reachLast = os.clock()
+                    local back = root.CFrame
+                    pcall(function()
+                        root.CFrame = CFrame.new(list[1].Position + Vector3.new(0, 0, 2))
+                        root.AssemblyLinearVelocity = Vector3.zero
+                    end)
+                    task.wait(0.06)
+                    equip("knife")
+                    for _, rt in ipairs(list) do
+                        if rt.Parent then
+                            if Stab then pcall(function() Stab:FireServer(rt) end) end
+                            if ThrowHit then pcall(function() ThrowHit:FireServer(rt, rt.Position) end) end
+                        end
+                    end
+                    pcall(function()
+                        local r = getRoot()
+                        if r then
+                            r.CFrame = back
+                            r.AssemblyLinearVelocity = Vector3.zero
+                        end
+                    end)
+                    reachBusy = false
+                end
+            end
+        end
+    end
+end)
+
+-- // [5c] SILENT AIM
+local AimEnv = (typeof(getgenv) == "function" and getgenv()) or _G
+
+if AimEnv.RN_AimConn then
+    pcall(function() AimEnv.RN_AimConn:Disconnect() end)
+    AimEnv.RN_AimConn = nil
+end
+if AimEnv.RN_AimDrawing then
+    pcall(function() AimEnv.RN_AimDrawing.Visible = false end)
+    pcall(function() AimEnv.RN_AimDrawing:Remove() end)
+    pcall(function() AimEnv.RN_AimDrawing:Destroy() end)
+    AimEnv.RN_AimDrawing = nil
+end
+pcall(function()
+    if Drawing and typeof(Drawing.clear) == "function" then Drawing.clear() end
+end)
+
+local function purgeAimGuis()
+    local parents = {}
+    pcall(function() table.insert(parents, game:GetService("CoreGui")) end)
+    pcall(function()
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if pg then table.insert(parents, pg) end
+    end)
+    if typeof(gethui) == "function" then
+        pcall(function() local h = gethui(); if h then table.insert(parents, h) end end)
+    end
+    for _, p in ipairs(parents) do
+        if p then
+            for _, ch in ipairs(p:GetChildren()) do
+                if ch.Name == "RN_AimCircle" then pcall(function() ch:Destroy() end) end
+            end
+        end
+    end
+end
+purgeAimGuis()
+task.delay(1.5, purgeAimGuis)
+task.delay(4, purgeAimGuis)
+
+local function aimCenter()
+    local cam = Workspace.CurrentCamera
+    if not cam then return Vector2.new(0, 0) end
+    if UserInputService.TouchEnabled and not UserInputService.MouseEnabled then
+        return cam.ViewportSize / 2
+    end
+    local inset = GuiService:GetGuiInset()
+    local m = UserInputService:GetMouseLocation()
+    return Vector2.new(m.X + inset.X, m.Y + inset.Y)
+end
+
+local function getAimPart(char)
+    if not char then return nil end
+    local function pick(list)
+        for _, n in ipairs(list) do
+            local p = char:FindFirstChild(n)
+            if p and p:IsA("BasePart") then return p end
+        end
+        return nil
+    end
+    local c = S.SilentAimPart
+    if c == "Head" then
+        return pick({ "Head", "HumanoidRootPart" })
+    elseif c == "Arm" then
+        return pick({ "RightUpperArm", "RightLowerArm", "RightHand", "Right Arm",
+                      "LeftUpperArm", "LeftLowerArm", "LeftHand", "Left Arm", "HumanoidRootPart" })
+    elseif c == "Leg" then
+        return pick({ "RightUpperLeg", "RightLowerLeg", "RightFoot", "Right Leg",
+                      "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "Left Leg", "HumanoidRootPart" })
+    else
+        return pick({ "UpperTorso", "Torso", "LowerTorso", "HumanoidRootPart" })
+    end
+end
+
+local function firstOnScreen(cam, tc, root)
+    local list = {}
+    local ap = getAimPart(tc)
+    if ap then list[#list + 1] = ap end
+    local t2 = tc:FindFirstChild("UpperTorso") or tc:FindFirstChild("Torso")
+    local h2 = tc:FindFirstChild("Head")
+    if t2 then list[#list + 1] = t2 end
+    if h2 then list[#list + 1] = h2 end
+    if root then list[#list + 1] = root end
+    for _, p in ipairs(list) do
+        if p and p.Parent then
+            local sp, on = cam:WorldToViewportPoint(p.Position)
+            if on and sp.Z > 0 then
+                return p, Vector2.new(sp.X, sp.Y)
+            end
+        end
+    end
+    return nil
+end
+
+local function saVisible(origin, part, targetChar, baseIgnore)
+    if not part or not part.Parent then return false end
+    local ignore = {}
+    for _, v in ipairs(baseIgnore) do ignore[#ignore + 1] = v end
+    local from = origin
+    for _ = 1, 8 do
+        local dir = part.Position - from
+        if dir.Magnitude <= 0.05 then return true end
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = ignore
+        rp.IgnoreWater = true
+        local hit = Workspace:Raycast(from, dir, rp)
+        if not hit or not hit.Instance then return false end
+        if hit.Instance:IsDescendantOf(targetChar) then return true end
+        local solid, trans = true, 0
+        pcall(function() solid = hit.Instance.CanCollide end)
+        pcall(function() trans = hit.Instance.Transparency end)
+        if (not solid) or trans >= 0.9 then
+            ignore[#ignore + 1] = hit.Instance
+            from = hit.Position + dir.Unit * 0.05
+        else
+            return false
+        end
+    end
+    return false
+end
+
+local function silentAimFire()
+    if not ShootGun then return end
+    local myRoot = myMatchRoot()
+    if not myRoot then return end
+    if not heldGun() then return end
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local myTeam = LocalPlayer.Team
+    local center = aimCenter()
+    local origin = myRoot.Position + Vector3.new(0, 1.5, 0)
+
+    local cands = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and teamOk(plr) then
+            local char = plr.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local rt = char and char:FindFirstChild("HumanoidRootPart")
+            if char and hum and rt and hum.Health > 0 and char:IsDescendantOf(Workspace) then
+                local d3 = (rt.Position - myRoot.Position).Magnitude
+                if d3 <= S.SilentAimMaxDist and not nearPad(rt.Position) then
+                    local part, sp = firstOnScreen(cam, char, rt)
+                    if part and sp then
+                        cands[#cands + 1] = { char = char, root = rt, part = part, sp = sp, team = plr.Team, d3 = d3 }
+                    end
+                end
+            end
+        end
+    end
+    if #cands == 0 then return end
+
+    local oppTeam, oppD
+    for _, c in ipairs(cands) do
+        if c.team ~= myTeam and (not oppD or c.d3 < oppD) then
+            oppD, oppTeam = c.d3, c.team
+        end
+    end
+    if not oppTeam then return end
+
+    local list = {}
+    for _, c in ipairs(cands) do
+        if c.team == oppTeam then
+            c.aimDist = (c.sp - center).Magnitude
+            list[#list + 1] = c
+        end
+    end
+    if #list == 0 then return end
+    table.sort(list, function(a, b) return a.aimDist < b.aimDist end)
+
+    local baseIgnore = { LocalPlayer.Character, cam }
+    for _, c in ipairs(list) do
+        local tryParts = { c.part }
+        local t2 = c.char:FindFirstChild("UpperTorso") or c.char:FindFirstChild("Torso")
+        local h2 = c.char:FindFirstChild("Head")
+        if t2 then tryParts[#tryParts + 1] = t2 end
+        if h2 then tryParts[#tryParts + 1] = h2 end
+        if c.root then tryParts[#tryParts + 1] = c.root end
+        for _, p in ipairs(tryParts) do
+            if p and p.Parent then
+                local visible = true
+                if S.SilentAimWallCheck then
+                    visible = saVisible(origin, p, c.char, baseIgnore)
+                end
+                if visible then
+                    local pos = p.Position
+                    ShootGun:FireServer(origin, pos, p, pos)
+                    makeTracer(origin, pos)
+                    makeSound(139527135965700, myRoot, 1)
+                    return
+                end
+            end
+        end
+    end
+end
+
+local lastSilentShot = 0
+local function trySilentShot()
+    if not S.SilentAimEnabled then return end
+    if Library._confirmOpen or Library._actionOpen then return end
+    local now = os.clock()
+    if now - lastSilentShot < 0.12 then return end
+    lastSilentShot = now
+    silentAimFire()
+end
+
+AimEnv.RN_Click = function(gp)
+    if gp then return end
+    trySilentShot()
+end
+AimEnv.RN_TouchBegin = function(input, gp)
+    if gp then return end
+    AimEnv.RN_TouchTrack = AimEnv.RN_TouchTrack or {}
+    AimEnv.RN_TouchTrack[input] = { t = os.clock(), pos = input.Position }
+end
+AimEnv.RN_TouchEnd = function(input)
+    local tr = AimEnv.RN_TouchTrack and AimEnv.RN_TouchTrack[input]
+    if AimEnv.RN_TouchTrack then AimEnv.RN_TouchTrack[input] = nil end
+    if not tr then return end
+    local dt = os.clock() - tr.t
+    local moved = (input.Position - tr.pos).Magnitude
+    if dt <= 0.25 and moved <= 12 then
+        local vp = Camera.ViewportSize
+        if tr.pos.X >= vp.X * 0.5 then trySilentShot() end
+    end
+end
+
+if not AimEnv.RN_InputHooked then
+    UserInputService.InputBegan:Connect(function(input, gp)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            if AimEnv.RN_Click then AimEnv.RN_Click(gp) end
+        elseif input.UserInputType == Enum.UserInputType.Touch then
+            if AimEnv.RN_TouchBegin then AimEnv.RN_TouchBegin(input, gp) end
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch then
+            if AimEnv.RN_TouchEnd then AimEnv.RN_TouchEnd(input) end
+        end
+    end)
+    AimEnv.RN_InputHooked = true
+end
+
+-- // [6] SERVER LAG
+local function lagArgs(name)
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local pos = root and root.Position or Vector3.new(0, 10, 0)
+    local rnd = pos + Vector3.new(math.random(-5, 5), math.random(1, 5), math.random(-5, 5))
+    if name == "ShootGun" then return {pos, rnd, Workspace, rnd}
+    elseif name == "ThrowStart" then return {pos, (rnd - pos).Unit}
+    elseif name == "ThrowHit" then return {Workspace, rnd}
+    elseif name == "Stab" then return {Workspace} end
+    return {}
+end
+
+task.spawn(function()
+    local map = {ShootGun = ShootGun, ThrowStart = ThrowStart, ThrowHit = ThrowHit, Stab = Stab}
+    while true do
+        if Library._destroyed then return end
+        if S.LagEnabled then
+            local tool = (S.LagRemote == "ShootGun") and equip("gun") or equip("knife")
+            if tool then
+                local remote = map[S.LagRemote]
+                if remote then
+                    local args = lagArgs(S.LagRemote)
+                    for _ = 1, effBatch() do remote:FireServer(unpack(args)) end
+                end
+            end
+            task.wait(S.LagDelay)
+        else task.wait(0.2) end
+    end
+end)
+
+-- // [6b] ANTI-LAG v2
+local AL = {
+    Enabled = false, RemoveFX = true, MuteSounds = true, MaxObjectsPerSecond = 15,
+    Keywords = {
+        "knife","blade","throw","handle","projectile","tool",
+        "bullet","tracer","muzzle","flash","impact","spark","smoke",
+        "casing","shell","beam","trail","shot","fx","vfx","effect","blood","debris",
+    },
+}
+local FX_CLASS = {
+    ParticleEmitter = true, Trail = true, Beam = true,
+    Fire = true, Smoke = true, Sparkles = true,
+    PointLight = true, SpotLight = true, SurfaceLight = true,
+    Explosion = true,
+}
+local alCount, alWindow = 0, os.clock()
+local alSpamUntil = 0
+
+local function alNameMatch(inst)
+    if not inst then return false end
+    local ok, n = pcall(function() return string.lower(inst.Name) end)
+    if not ok or not n then return false end
+    for _, k in ipairs(AL.Keywords) do
+        if n:find(k, 1, true) then return true end
+    end
+    return false
+end
+local function alIsStructure(p)
+    if not p.Anchored then return false end
+    local s = p.Size
+    return (s.X > 12 or s.Y > 12 or s.Z > 12)
+end
+local function alIsSmall(p)
+    local s = p.Size
+    return (s.X <= 6 and s.Y <= 6 and s.Z <= 6)
+end
+local function alLooksLikeTracer(p)
+    if not p.Anchored or p.CanCollide then return false end
+    local s = p.Size
+    if math.max(s.X, s.Y, s.Z) < 3 then return false end
+    local thin = 0
+    if s.X <= 0.7 then thin += 1 end
+    if s.Y <= 0.7 then thin += 1 end
+    if s.Z <= 0.7 then thin += 1 end
+    return thin >= 2
+end
+local function alProtected(inst)
+    local a = inst.Parent
+    while a and a ~= Workspace do
+        if a:IsA("Tool") then return true end
+        if a:IsA("Model") and Players:GetPlayerFromCharacter(a) then return true end
+        a = a.Parent
+    end
+    return false
+end
+local function alDestroy(inst)
+    task.defer(function()
+        if inst and inst.Parent then pcall(function() inst:Destroy() end) end
+    end)
+end
+local function alHandle(d)
+    if not AL.Enabled then return end
+    if d.Name == "RN_Tracer" or d.Name == "RN_ESP" or d.Name == "RN_ESP_Tag" then return end
+    local now = os.clock()
+    if now - alWindow >= 1 then alCount = 0 alWindow = now end
+    alCount += 1
+    if alCount > AL.MaxObjectsPerSecond then alSpamUntil = now + 2 end
+    local spam = now < alSpamUntil
+    if d:IsA("Sound") then
+        if AL.MuteSounds and (spam or alNameMatch(d) or alNameMatch(d.Parent)) then
+            pcall(function() d:Stop() d.Volume = 0 end)
+            alDestroy(d)
+        end
+        return
+    end
+    if FX_CLASS[d.ClassName] then
+        if not AL.RemoveFX then return end
+        local par = d.Parent
+        if not spam and par and par:IsA("BasePart") and alIsStructure(par) then return end
+        if spam or alNameMatch(d) or alNameMatch(par) then
+            pcall(function() d.Enabled = false end)
+            alDestroy(d)
+        end
+        return
+    end
+    if d:IsA("BasePart") then
+        if alIsStructure(d) then return end
+        local nameMatch = alNameMatch(d)
+        local tracer = AL.RemoveFX and alLooksLikeTracer(d)
+        if d.Anchored then
+            if not (tracer or (nameMatch and alIsSmall(d))) then return end
+        else
+            if not (nameMatch or tracer or spam) then return end
+        end
+        if alProtected(d) then return end
+        alDestroy(d)
+        return
+    end
+    if d:IsA("Model") then
+        if not alNameMatch(d) then return end
+        if alProtected(d) then return end
+        alDestroy(d)
+    end
+end
+Workspace.DescendantAdded:Connect(function(d)
+    if not AL.Enabled then return end
+    alHandle(d)
+end)
+local function alInitialSweep()
+    for _, obj in ipairs(Workspace:GetChildren()) do
+        alHandle(obj)
+        if obj:IsA("Model") or obj:IsA("Folder") then
+            for _, ch in ipairs(obj:GetChildren()) do alHandle(ch) end
+        end
+    end
+end
+
+-- // [7] ESP SYSTEM
+local ESP = { Enabled = false, Range = 300, Names = true, Distance = true, Objects = {} }
+local ESP_ENEMY = Color3.fromRGB(255, 60, 60)
+local ESP_TEAM  = Color3.fromRGB(60, 120, 255)
+
+local function espNearPad(pos) return nearPad(pos) end
+local function espMyRoot()
+    local root = getRoot()
+    if not root then return nil end
+    if espNearPad(root.Position) then return nil end
+    return root
+end
+local function espRemove(p)
+    local o = ESP.Objects[p]
+    if o then
+        if o.hl then pcall(function() o.hl:Destroy() end) end
+        if o.bb then pcall(function() o.bb:Destroy() end) end
+        ESP.Objects[p] = nil
+    end
+end
+local function clearLibraryESP()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local char = plr.Character
+        if char then
+            local hl = char:FindFirstChild("PlayerESP_HL")
+            if hl then pcall(function() hl:Destroy() end) end
+            local head = char:FindFirstChild("Head")
+            if head then
+                local bb = head:FindFirstChild("PlayerESP_GUI")
+                if bb then pcall(function() bb:Destroy() end) end
+            end
+        end
+    end
+end
+Workspace.DescendantAdded:Connect(function(d)
+    if ESP.Enabled and (d.Name == "PlayerESP_GUI" or d.Name == "PlayerESP_HL") then
+        task.defer(function()
+            if d and d.Parent then pcall(function() d:Destroy() end) end
+        end)
+    end
+end)
+local function espCreate(p, color, dist)
+    local char = p.Character
+    if not char then return end
+    local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    if not head then return end
+    local libHL = char:FindFirstChild("PlayerESP_HL")
+    if libHL then pcall(function() libHL:Destroy() end) end
+    local libBB = head:FindFirstChild("PlayerESP_GUI")
+    if libBB then pcall(function() libBB:Destroy() end) end
+    local hl = Instance.new("Highlight")
+    hl.Name = "RN_ESP"
+    hl.Adornee = char
+    hl.FillColor = color
+    hl.OutlineColor = color
+    hl.FillTransparency = 0.6
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent = char
+    local bb, txt, dtxt
+    if ESP.Names or ESP.Distance then
+        bb = Instance.new("BillboardGui")
+        bb.Name = "RN_ESP_Tag"
+        bb.Adornee = head
+        bb.Size = UDim2.new(0, 160, 0, 34)
+        bb.StudsOffset = Vector3.new(0, 2.5, 0)
+        bb.AlwaysOnTop = true
+        bb.Parent = head
+        local y = 0
+        if ESP.Names then
+            txt = Instance.new("TextLabel")
+            txt.Size = UDim2.new(1, 0, 0, 16)
+            txt.Position = UDim2.new(0, 0, 0, y)
+            txt.BackgroundTransparency = 1
+            txt.Text = p.Name
+            txt.TextColor3 = color
+            txt.TextStrokeTransparency = 0
+            txt.Font = Enum.Font.GothamBold
+            txt.TextSize = 12
+            txt.Parent = bb
+            y = y + 16
+        end
+        if ESP.Distance then
+            dtxt = Instance.new("TextLabel")
+            dtxt.Size = UDim2.new(1, 0, 0, 14)
+            dtxt.Position = UDim2.new(0, 0, 0, y)
+            dtxt.BackgroundTransparency = 1
+            dtxt.Text = string.format("[%dm]", math.floor(dist or 0))
+            dtxt.TextColor3 = Color3.new(1, 1, 1)
+            dtxt.TextStrokeTransparency = 0
+            dtxt.Font = Enum.Font.GothamBold
+            dtxt.TextSize = 11
+            dtxt.Parent = bb
+        end
+    end
+    ESP.Objects[p] = {hl = hl, bb = bb, txt = txt, dist = dtxt, color = color}
+end
+local function espClearAll()
+    for _, p in ipairs(Players:GetPlayers()) do espRemove(p) end
+end
+local function espUpdate()
+    if ESP.Enabled then clearLibraryESP() end
+    local myRoot = espMyRoot()
+    local myTeam = LocalPlayer.Team
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p == LocalPlayer then espRemove(p) continue end
+        local char = p.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local show, color, dist = false, ESP_ENEMY, 0
+        if myRoot and root and hum and hum.Health > 0 and not espNearPad(root.Position) then
+            dist = (root.Position - myRoot.Position).Magnitude
+            if dist <= ESP.Range then
+                show = true
+                if myTeam and p.Team and p.Team == myTeam then color = ESP_TEAM end
+            end
+        end
+        if show then
+            local o = ESP.Objects[p]
+            if not o or (o.hl and o.hl.Adornee ~= char) then
+                espRemove(p)
+                espCreate(p, color, dist)
+            else
+                if o.color ~= color then
+                    o.color = color
+                    if o.hl then o.hl.FillColor = color o.hl.OutlineColor = color end
+                    if o.txt then o.txt.TextColor3 = color end
+                end
+                if o.dist then o.dist.Text = string.format("[%dm]", math.floor(dist)) end
+            end
+        else
+            espRemove(p)
+        end
+    end
+end
+task.spawn(function()
+    while true do
+        task.wait(0.25)
+        if Library._destroyed then return end
+        if ESP.Enabled then espUpdate() else espClearAll() end
+    end
+end)
+Players.PlayerRemoving:Connect(espRemove)
+
+-- // [8] MOVEMENT SYSTEM
+RunService.RenderStepped:Connect(function(dt)
+    if Library._destroyed then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not hum or not root then return end
+    if S.MovementMode == "CFrame" and M.WalkSpeedActive and hum.MoveDirection.Magnitude > 0 then
+        hum.WalkSpeed = 16
+        root.CFrame = root.CFrame + hum.MoveDirection * (M.WalkSpeedValue * dt)
+    end
+end)
+
+-- // [8b] AUTO UNANCHOR
+RunService.Stepped:Connect(function()
+    if Library._destroyed then return end
+    if not S.AutoUnanchor then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") and p.Anchored then
+            pcall(function() p.Anchored = false end)
+        end
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        pcall(function()
+            if hum.PlatformStand then hum.PlatformStand = false end
+            if hum.Sit then hum.Sit = false end
+            if hum.WalkSpeed == 0 then
+                hum.WalkSpeed = (M.WalkSpeedActive and M.WalkSpeedValue or 16)
+            end
+            if hum.UseJumpPower and hum.JumpPower == 0 then
+                hum.JumpPower = (M.JumpPowerActive and M.JumpPowerValue or 50)
+            end
+            if not hum.UseJumpPower and hum.JumpHeight == 0 then
+                hum.JumpHeight = 7.2
+            end
+        end)
+    end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if root then
+        for _, c in ipairs(root:GetChildren()) do
+            if c:IsA("BodyPosition") or c:IsA("BodyGyro")
+                or c:IsA("AlignPosition") or c:IsA("AlignOrientation") then
+                pcall(function() c:Destroy() end)
+            end
+        end
+    end
+end)
+
+-- // [8c] ANTI-AFK + DUEL PAD SYSTEM
+local OUTSIDE_CF = CFrame.new(1, -504, 290)
+
+pcall(function()
+    math.randomseed(math.floor((os.clock() * 1000) % 2147483647))
+    math.random()
+end)
+
+local PAD_MODES = { "1v1", "2v2", "3v3", "4v4" }
+
+local DUEL_PADS = {
+    ["1v1"] = {
+        { pos = Vector3.new(-13, -504, 295), side = "Right", section = 1 },
+        { pos = Vector3.new(-13, -504, 301), side = "Left",  section = 1 },
+        { pos = Vector3.new(17,  -504, 294), side = "Left",  section = 2 },
+        { pos = Vector3.new(16,  -504, 299), side = "Right", section = 2 },
+    },
+    ["2v2"] = {
+        { pos = Vector3.new(-12, -504, 308), side = "Right", section = 1 },
+        { pos = Vector3.new(-12, -504, 315), side = "Left",  section = 1 },
+        { pos = Vector3.new(17,  -504, 308), side = "Left",  section = 2 },
+        { pos = Vector3.new(17,  -504, 315), side = "Right", section = 2 },
+    },
+    ["3v3"] = {
+        { pos = Vector3.new(-11, -504, 325), side = "Right", section = 1 },
+        { pos = Vector3.new(-10, -504, 331), side = "Left",  section = 1 },
+        { pos = Vector3.new(17,  -504, 324), side = "Left",  section = 2 },
+        { pos = Vector3.new(17,  -504, 331), side = "Right", section = 2 },
+    },
+    ["4v4"] = {
+        { pos = Vector3.new(-10, -504, 343), side = "Right", section = 1 },
+        { pos = Vector3.new(-9,  -504, 351), side = "Left",  section = 1 },
+        { pos = Vector3.new(16,  -504, 342), side = "Left",  section = 2 },
+        { pos = Vector3.new(16,  -504, 350), side = "Right", section = 2 },
+    },
+}
+
+-- Anti-AFK
+LocalPlayer.Idled:Connect(function()
+    if not S.AntiAFK then return end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new(0, 0))
+    end)
+end)
+task.spawn(function()
+    while true do
+        task.wait(60)
+        if Library._destroyed then return end
+        if S.AntiAFK then
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new(0, 0))
+            end)
+        end
+    end
+end)
+
+-- ============ PAD OCCUPANCY DETECTION ============
+local PAD_LABEL_RADIUS = 7
+local PAD_NEAR_RADIUS  = 3.2
+local PAD_CACHE = { t = 0, list = {} }
+
+local function labelPart(d)
+    local p = d.Parent
+    local hops = 0
+    while p and hops < 8 do
+        if p:IsA("BasePart") then return p end
+        if p:IsA("SurfaceGui") or p:IsA("BillboardGui") then
+            local ad = p.Adornee
+            if ad and ad:IsA("BasePart") then return ad end
+            if p.Parent and p.Parent:IsA("BasePart") then return p.Parent end
+        end
+        if p:IsA("Attachment") and p.Parent and p.Parent:IsA("BasePart") then return p.Parent end
+        p = p.Parent
+        hops += 1
+    end
+    return nil
+end
+
+local function refreshPadStructs(force)
+    if not force and os.clock() - PAD_CACHE.t < 6 then return end
+    PAD_CACHE.t = os.clock()
+    local out = {}
+    local ok = pcall(function()
+        for _, d in ipairs(Workspace:GetDescendants()) do
+            if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+                local a, b = tostring(d.Text or ""):match("(%d+)%s*/%s*(%d+)")
+                if a and b then
+                    local part = labelPart(d)
+                    if part then
+                        out[#out + 1] = { part = part, label = d, cur = tonumber(a), max = tonumber(b) }
+                    end
+                end
+            end
+        end
+    end)
+    if ok then PAD_CACHE.list = out end
+end
+
+local function padState(pos, capacity)
+    refreshPadStructs(false)
+    local cur, max, bestD
+    for _, s in ipairs(PAD_CACHE.list) do
+        if s.part and s.part.Parent and s.label and s.label.Parent then
+            local d = (s.part.Position - pos).Magnitude
+            if d <= PAD_LABEL_RADIUS and (not bestD or d < bestD) then
+                bestD = d
+                local a, b = tostring(s.label.Text or ""):match("(%d+)%s*/%s*(%d+)")
+                cur = tonumber(a) or s.cur
+                max = tonumber(b) or s.max
+            end
+        end
+    end
+    local near = 0
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local c = plr.Character
+            local r = c and c:FindFirstChild("HumanoidRootPart")
+            local h = c and c:FindFirstChildOfClass("Humanoid")
+            if r and h and h.Health > 0 and (r.Position - pos).Magnitude <= PAD_NEAR_RADIUS then
+                near += 1
+            end
+        end
+    end
+    max = max or capacity or 1
+    cur = math.max(cur or 0, near)
+    return cur, max, (cur >= max)
+end
+
+-- ============ TELEPORT: EXIT LOBBY FIRST -> THEN PAD ============
+local function teleportToPad(pos)
+    local root = getRoot()
+    if not root then return false end
+    pcall(function()
+        root.CFrame = OUTSIDE_CF + Vector3.new(0, 3, 0)
+        root.AssemblyLinearVelocity = Vector3.zero
+    end)
+    task.wait(0.15)
+    root = getRoot()
+    if not root then return false end
+    pcall(function()
+        root.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
+        root.AssemblyLinearVelocity = Vector3.zero
+    end)
+    task.wait(0.08)
+    root = getRoot()
+    if root then
+        pcall(function() root.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0)) end)
+    end
+    return true
+end
+
+-- ============ WALK MODE (optional, curved route) ============
+local function insideLobby(root)
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Exclude
+    rp.FilterDescendantsInstances = { LocalPlayer.Character }
+    rp.IgnoreWater = true
+    local dir = OUTSIDE_CF.Position - root.Position
+    if dir.Magnitude > 5 then
+        local hit = Workspace:Raycast(root.Position, dir, rp)
+        if hit and hit.Instance and hit.Instance.CanCollide then return true end
+    end
+    local up = Workspace:Raycast(root.Position, Vector3.new(0, 60, 0), rp)
+    if up and up.Instance and up.Instance.CanCollide then return true end
+    return false
+end
+
+local RN_Walk = { active = false, cancel = false }
+local function walkRoute(points)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not hum or not root then return false end
+    RN_Walk.active = true
+    RN_Walk.cancel = false
+    for _, wp in ipairs(points) do
+        if RN_Walk.cancel then break end
+        hum:MoveTo(wp)
+        local t0 = os.clock()
+        local last = root.Position
+        local stuck = 0
+        while os.clock() - t0 < 10 do
+            task.wait(0.1)
+            if RN_Walk.cancel then break end
+            local cur = root.Position
+            if (cur - wp).Magnitude < 5 then break end
+            if (cur - last).Magnitude < 0.3 then
+                stuck += 0.1
+                if stuck >= 0.8 then
+                    hum:ChangeState(Enum.HumanoidStateType.Jumping)
+                    stuck = 0
+                end
+            else
+                stuck = 0
+            end
+            last = cur
+        end
+    end
+    RN_Walk.active = false
+    return true
+end
+
+local function walkToPadPos(pos)
+    local root = getRoot()
+    if not root then return end
+    if insideLobby(root) then
+        root.CFrame = OUTSIDE_CF + Vector3.new(0, 3, 0)
+        task.wait(0.15)
+        root = getRoot()
+        if not root then return end
+    end
+    local start = root.Position
+    local target = pos + Vector3.new(0, 3, 0)
+    local dir = target - start
+    local perp = Vector3.new(-dir.Z, 0, dir.X)
+    if perp.Magnitude > 1 then
+        perp = perp.Unit * math.clamp(dir.Magnitude * 0.12, 4, 18)
+    else
+        perp = Vector3.new(0, 0, 0)
+    end
+    local mid = start:Lerp(target, 0.5) + perp
+    local pts = { OUTSIDE_CF.Position + Vector3.new(0, 3, 0), mid, target }
+    if (start - pts[1]).Magnitude < 8 then table.remove(pts, 1) end
+    walkRoute(pts)
+end
+
+-- ============ MANUAL: FILL AN EMPTY PAD ============
+local function pickEmptyPad(mode)
+    local list = DUEL_PADS[tostring(mode)]
+    if not list or #list == 0 then return nil end
+    local cap = tonumber(tostring(mode):match("^(%d+)")) or 1
+    local free, partial = {}, {}
+    for _, p in ipairs(list) do
+        local cur, max, full = padState(p.pos, cap)
+        if not full then
+            if cur == 0 then free[#free + 1] = p
+            else partial[#partial + 1] = p end
+        end
+    end
+    if #free > 0 then return free[math.random(1, #free)], "empty" end
+    if #partial > 0 then return partial[math.random(1, #partial)], "filling" end
+    return nil
+end
+
+local function gotoPadSmart(mode)
+    local pick, kind = pickEmptyPad(mode)
+    if not pick then
+        Library:Notify("All " .. tostring(mode) .. " pads are FULL. Wait or try another mode.", 4, "Duel", "x-circle")
+        return
+    end
+    Library:Notify(mode .. " -> Section " .. pick.section .. " " .. pick.side .. " (" .. kind .. ")", 4, "Duel", "navigation")
+    if S.PadTeleportMode then
+        teleportToPad(pick.pos)
+    else
+        walkToPadPos(pick.pos)
+    end
+end
+
+-- ============================================================
+-- LIVE PAD MONITOR PANEL (PAGINATED)
+-- ============================================================
+local PAD_GREEN  = Color3.fromRGB(46, 230, 110)
+local PAD_YELLOW = Color3.fromRGB(255, 200, 60)
+local PAD_RED    = Color3.fromRGB(255, 70, 90)
+local PM_BG      = Color3.fromRGB(12, 12, 14)
+local PM_ELEM    = Color3.fromRGB(22, 22, 26)
+local PM_BORDER  = Color3.fromRGB(70, 70, 78)
+local PM_TEXT    = Color3.fromRGB(245, 245, 250)
+local PM_SUB     = Color3.fromRGB(165, 165, 172)
+
+local PM_W = 272
+local PM_HEADER_H = 30
+
+local PadMon = {
+    frame = nil, body = nil, list = nil, header = nil, chevron = nil,
+    stroke = nil, icon = nil, titleLbl = nil,
+    groups = {}, rows = {},
+    open = true, visible = true,
+    ownGui = nil, refreshBtn = nil, refreshLbl = nil, statusLbl = nil,
+    page = 1, pageLbl = nil,
+}
+
+local function pmCorner(p, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 6)
+    c.Parent = p
+    return c
+end
+
+local function pmParent()
+    if Window and Window._gui then return Window._gui end
+    local g = Instance.new("ScreenGui")
+    g.Name = "RN_PadMonitorGui"
+    g.ResetOnSpawn = false
+    g.DisplayOrder = 997
+    g.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    g.IgnoreGuiInset = true
+    pcall(function() g.Parent = game:GetService("CoreGui") end)
+    if not g.Parent then pcall(function() g.Parent = LocalPlayer:WaitForChild("PlayerGui") end) end
+    PadMon.ownGui = g
+    return g
+end
+
+local function pmAccent()
+    return (Window and Window.accent) or Library.Accent or Color3.fromRGB(120, 90, 255)
+end
+
+local function pmResize(instant)
+    if not PadMon.frame or not PadMon.frame.Parent then return end
+    local h = PM_HEADER_H
+    if PadMon.open and PadMon.list then
+        h = PM_HEADER_H + 2 + PadMon.list.AbsoluteContentSize.Y + 8
+    end
+    local target = UDim2.new(0, PM_W, 0, h)
+    if instant then
+        PadMon.frame.Size = target
+    else
+        TweenService:Create(PadMon.frame, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = target }):Play()
+    end
+end
+
+local function pmSetOpen(on, instant)
+    PadMon.open = on and true or false
+    if PadMon.body then
+        if PadMon.open then
+            PadMon.body.Visible = true
+        else
+            task.delay(0.24, function()
+                if PadMon.body and PadMon.body.Parent and not PadMon.open then
+                    PadMon.body.Visible = false
+                end
+            end)
+        end
+    end
+    if PadMon.chevron then
+        TweenService:Create(PadMon.chevron, TweenInfo.new(0.22), { Rotation = PadMon.open and 90 or -90 }):Play()
+    end
+    pmResize(instant)
+end
+
+local function pmSetVisible(v)
+    PadMon.visible = v and true or false
+    if PadMon.frame then PadMon.frame.Visible = PadMon.visible end
+end
+
+local function pmRow(parent, order, mode, idx, pad)
+    local row = Instance.new("Frame")
+    row.Name = "PadRow"
+    row.Size = UDim2.new(1, 0, 0, 19)
+    row.BackgroundColor3 = PM_ELEM
+    row.BackgroundTransparency = 0.4
+    row.BorderSizePixel = 0
+    row.LayoutOrder = order
+    row.ZIndex = 73
+    row.Parent = parent
+    pmCorner(row, 5)
+
+    local dot = Instance.new("Frame")
+    dot.Name = "Dot"
+    dot.AnchorPoint = Vector2.new(0, 0.5)
+    dot.Size = UDim2.new(0, 8, 0, 8)
+    dot.Position = UDim2.new(0, 7, 0.5, 0)
+    dot.BackgroundColor3 = PAD_GREEN
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 74
+    dot.Parent = row
+    pmCorner(dot, 99)
+
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Size = UDim2.new(0, 108, 1, 0)
+    nameLbl.Position = UDim2.new(0, 21, 0, 0)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Text = string.format("S%d  %s", pad.section, pad.side)
+    nameLbl.TextColor3 = PM_TEXT
+    nameLbl.TextSize = 11
+    nameLbl.Font = Enum.Font.GothamMedium
+    nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+    nameLbl.TextYAlignment = Enum.TextYAlignment.Center
+    nameLbl.ZIndex = 74
+    nameLbl.Parent = row
+
+    local countLbl = Instance.new("TextLabel")
+    countLbl.Size = UDim2.new(0, 40, 1, 0)
+    countLbl.Position = UDim2.new(0, 132, 0, 0)
+    countLbl.BackgroundTransparency = 1
+    countLbl.Text = "0/1"
+    countLbl.TextColor3 = PAD_GREEN
+    countLbl.TextSize = 11
+    countLbl.Font = Enum.Font.GothamBold
+    countLbl.TextXAlignment = Enum.TextXAlignment.Center
+    countLbl.TextYAlignment = Enum.TextYAlignment.Center
+    countLbl.ZIndex = 74
+    countLbl.Parent = row
+
+    local statusLbl = Instance.new("TextLabel")
+    statusLbl.Size = UDim2.new(0, 66, 1, 0)
+    statusLbl.Position = UDim2.new(1, -72, 0, 0)
+    statusLbl.BackgroundTransparency = 1
+    statusLbl.Text = "EMPTY"
+    statusLbl.TextColor3 = PAD_GREEN
+    statusLbl.TextSize = 10
+    statusLbl.Font = Enum.Font.GothamBold
+    statusLbl.TextXAlignment = Enum.TextXAlignment.Right
+    statusLbl.TextYAlignment = Enum.TextYAlignment.Center
+    statusLbl.ZIndex = 74
+    statusLbl.Parent = row
+
+    PadMon.rows[mode] = PadMon.rows[mode] or {}
+    PadMon.rows[mode][idx] = { dot = dot, count = countLbl, status = statusLbl, name = nameLbl }
+    return row
+end
+
+local pmSetPage -- forward declaration
+
+local function buildPadMonitor()
+    local parent = pmParent()
+    if not parent then return end
+
+    local frame = Instance.new("Frame")
+    frame.Name = "RN_PadMonitor"
+    frame.AnchorPoint = Vector2.new(0.5, 0)
+    frame.Position = UDim2.new(0.5, 250, 0, 92)
+    frame.Size = UDim2.new(0, PM_W, 0, PM_HEADER_H)
+    frame.BackgroundColor3 = PM_BG
+    frame.BackgroundTransparency = 0.1
+    frame.BorderSizePixel = 0
+    frame.ClipsDescendants = true
+    frame.ZIndex = 70
+    frame.Parent = parent
+    pmCorner(frame, 9)
+    PadMon.frame = frame
+
+    local st = Instance.new("UIStroke")
+    st.Color = pmAccent()
+    st.Thickness = 1.6
+    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    st.Parent = frame
+    PadMon.stroke = st
+
+    local header = Instance.new("TextButton")
+    header.Name = "Header"
+    header.Size = UDim2.new(1, 0, 0, PM_HEADER_H)
+    header.BackgroundTransparency = 1
+    header.Text = ""
+    header.AutoButtonColor = false
+    header.ZIndex = 71
+    header.Parent = frame
+    PadMon.header = header
+
+    local ic = Instance.new("ImageLabel")
+    ic.Name = "Icon"
+    ic.Size = UDim2.new(0, 14, 0, 14)
+    ic.Position = UDim2.new(0, 10, 0.5, -7)
+    ic.BackgroundTransparency = 1
+    ic.Image = "rbxassetid://7733955179"
+    ic.ImageColor3 = pmAccent()
+    ic.ZIndex = 72
+    ic.Parent = header
+    PadMon.icon = ic
+
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Size = UDim2.new(1, -62, 1, 0)
+    titleLbl.Position = UDim2.new(0, 30, 0, 0)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Text = "Pad Monitor (Live)"
+    titleLbl.TextColor3 = PM_TEXT
+    titleLbl.TextSize = 12
+    titleLbl.Font = Enum.Font.GothamBold
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.TextYAlignment = Enum.TextYAlignment.Center
+    titleLbl.ZIndex = 72
+    titleLbl.Parent = header
+    PadMon.titleLbl = titleLbl
+
+    local chev = Instance.new("TextLabel")
+    chev.Size = UDim2.new(0, 16, 0, 16)
+    chev.Position = UDim2.new(1, -24, 0.5, -8)
+    chev.BackgroundTransparency = 1
+    chev.Text = ">"
+    chev.TextColor3 = PM_SUB
+    chev.TextSize = 14
+    chev.Font = Enum.Font.GothamBold
+    chev.Rotation = 90
+    chev.ZIndex = 72
+    chev.Parent = header
+    PadMon.chevron = chev
+
+    local body = Instance.new("Frame")
+    body.Name = "Body"
+    body.Size = UDim2.new(1, -12, 0, 0)
+    body.Position = UDim2.new(0, 6, 0, PM_HEADER_H + 2)
+    body.BackgroundTransparency = 1
+    body.BorderSizePixel = 0
+    body.ZIndex = 71
+    body.Parent = frame
+    PadMon.body = body
+
+    local list = Instance.new("UIListLayout")
+    list.SortOrder = Enum.SortOrder.LayoutOrder
+    list.Padding = UDim.new(0, 4)
+    list.Parent = body
+    PadMon.list = list
+
+    local bodyPad = Instance.new("UIPadding")
+    bodyPad.PaddingBottom = UDim.new(0, 6)
+    bodyPad.Parent = body
+
+    local legend = Instance.new("Frame")
+    legend.Name = "Legend"
+    legend.Size = UDim2.new(1, 0, 0, 18)
+    legend.BackgroundColor3 = PM_ELEM
+    legend.BackgroundTransparency = 0.55
+    legend.BorderSizePixel = 0
+    legend.LayoutOrder = 0
+    legend.ZIndex = 72
+    legend.Parent = body
+    pmCorner(legend, 5)
+
+    local legendTxt = Instance.new("TextLabel")
+    legendTxt.Size = UDim2.new(1, -8, 1, 0)
+    legendTxt.Position = UDim2.new(0, 4, 0, 0)
+    legendTxt.BackgroundTransparency = 1
+    legendTxt.Text = "GREEN [Empty]   YELLOW [In use]   RED [Full]"
+    legendTxt.TextColor3 = PM_SUB
+    legendTxt.TextSize = 9
+    legendTxt.Font = Enum.Font.GothamBold
+    legendTxt.TextXAlignment = Enum.TextXAlignment.Center
+    legendTxt.TextYAlignment = Enum.TextYAlignment.Center
+    legendTxt.ZIndex = 73
+    legendTxt.Parent = legend
+
+    -- PAGINATION NAVIGATION
+    local navRow = Instance.new("Frame")
+    navRow.Name = "NavRow"
+    navRow.Size = UDim2.new(1, 0, 0, 26)
+    navRow.BackgroundColor3 = PM_ELEM
+    navRow.BackgroundTransparency = 0.5
+    navRow.BorderSizePixel = 0
+    navRow.LayoutOrder = 1
+    navRow.ZIndex = 72
+    navRow.Parent = body
+    pmCorner(navRow, 5)
+
+    local prevBtn = Instance.new("TextButton")
+    prevBtn.Name = "PrevBtn"
+    prevBtn.Size = UDim2.new(0, 46, 1, -6)
+    prevBtn.Position = UDim2.new(0, 6, 0, 3)
+    prevBtn.BackgroundColor3 = pmAccent()
+    prevBtn.BackgroundTransparency = 0.1
+    prevBtn.Text = "<<"
+    prevBtn.TextColor3 = PM_TEXT
+    prevBtn.TextSize = 10
+    prevBtn.Font = Enum.Font.GothamBold
+    prevBtn.ZIndex = 73
+    prevBtn.Parent = navRow
+    pmCorner(prevBtn, 4)
+
+    local pageLbl = Instance.new("TextLabel")
+    pageLbl.Name = "PageLbl"
+    pageLbl.Size = UDim2.new(1, -116, 1, 0)
+    pageLbl.Position = UDim2.new(0, 58, 0, 0)
+    pageLbl.BackgroundTransparency = 1
+    pageLbl.Text = "Page 1 / 2"
+    pageLbl.TextColor3 = PM_TEXT
+    pageLbl.TextSize = 11
+    pageLbl.Font = Enum.Font.GothamBold
+    pageLbl.ZIndex = 73
+    pageLbl.Parent = navRow
+    PadMon.pageLbl = pageLbl
+
+    local nextBtn = Instance.new("TextButton")
+    nextBtn.Name = "NextBtn"
+    nextBtn.Size = UDim2.new(0, 46, 1, -6)
+    nextBtn.Position = UDim2.new(1, -52, 0, 3)
+    nextBtn.BackgroundColor3 = pmAccent()
+    nextBtn.BackgroundTransparency = 0.1
+    nextBtn.Text = ">>"
+    nextBtn.TextColor3 = PM_TEXT
+    nextBtn.TextSize = 10
+    nextBtn.Font = Enum.Font.GothamBold
+    nextBtn.ZIndex = 73
+    nextBtn.Parent = navRow
+    pmCorner(nextBtn, 4)
+
+    prevBtn.MouseButton1Click:Connect(function() pmSetPage(PadMon.page - 1) end)
+    nextBtn.MouseButton1Click:Connect(function() pmSetPage(PadMon.page + 1) end)
+
+    for gi, mode in ipairs(PAD_MODES) do
+        local group = Instance.new("Frame")
+        group.Name = "Group_" .. mode
+        group.Size = UDim2.new(1, 0, 0, 0)
+        group.AutomaticSize = Enum.AutomaticSize.Y
+        group.BackgroundTransparency = 1
+        group.BorderSizePixel = 0
+        group.LayoutOrder = gi + 1 -- offset for navRow
+        group.ZIndex = 72
+        group.Parent = body
+
+        local gList = Instance.new("UIListLayout")
+        gList.SortOrder = Enum.SortOrder.LayoutOrder
+        gList.Padding = UDim.new(0, 2)
+        gList.Parent = group
+
+        local gHead = Instance.new("Frame")
+        gHead.Name = "ModeHeader"
+        gHead.Size = UDim2.new(1, 0, 0, 17)
+        gHead.BackgroundTransparency = 1
+        gHead.BorderSizePixel = 0
+        gHead.LayoutOrder = 0
+        gHead.ZIndex = 73
+        gHead.Parent = group
+
+        local bar = Instance.new("Frame")
+        bar.Size = UDim2.new(0, 3, 0, 11)
+        bar.Position = UDim2.new(0, 2, 0.5, -5)
+        bar.BackgroundColor3 = pmAccent()
+        bar.BorderSizePixel = 0
+        bar.ZIndex = 74
+        bar.Parent = gHead
+        pmCorner(bar, 2)
+
+        local mTitle = Instance.new("TextLabel")
+        mTitle.Size = UDim2.new(0, 60, 1, 0)
+        mTitle.Position = UDim2.new(0, 10, 0, 0)
+        mTitle.BackgroundTransparency = 1
+        mTitle.Text = mode .. " DUEL"
+        mTitle.TextColor3 = PM_SUB
+        mTitle.TextSize = 10
+        mTitle.Font = Enum.Font.GothamBold
+        mTitle.TextXAlignment = Enum.TextXAlignment.Left
+        mTitle.TextYAlignment = Enum.TextYAlignment.Center
+        mTitle.ZIndex = 74
+        mTitle.Parent = gHead
+
+        local mSummary = Instance.new("TextLabel")
+        mSummary.Size = UDim2.new(0, 130, 1, 0)
+        mSummary.Position = UDim2.new(1, -136, 0, 0)
+        mSummary.BackgroundTransparency = 1
+        mSummary.Text = "E0  U0  F0"
+        mSummary.TextColor3 = PM_SUB
+        mSummary.TextSize = 10
+        mSummary.Font = Enum.Font.GothamBold
+        mSummary.TextXAlignment = Enum.TextXAlignment.Right
+        mSummary.TextYAlignment = Enum.TextYAlignment.Center
+        mSummary.ZIndex = 74
+        mSummary.Parent = gHead
+
+        local page = (gi <= 2) and 1 or 2
+        PadMon.groups[mode] = { frame = group, summary = mSummary, bar = bar, page = page }
+
+        for i, pad in ipairs(DUEL_PADS[mode]) do
+            pmRow(group, i, mode, i, pad)
+        end
+    end
+
+    local scanRow = Instance.new("Frame")
+    scanRow.Name = "ScanRow"
+    scanRow.Size = UDim2.new(1, 0, 0, 16)
+    scanRow.BackgroundTransparency = 1
+    scanRow.BorderSizePixel = 0
+    scanRow.LayoutOrder = 90
+    scanRow.ZIndex = 72
+    scanRow.Parent = body
+
+    local scanLbl = Instance.new("TextLabel")
+    scanLbl.Size = UDim2.new(1, -4, 1, 0)
+    scanLbl.Position = UDim2.new(0, 2, 0, 0)
+    scanLbl.BackgroundTransparency = 1
+    scanLbl.Text = "Scanning pads..."
+    scanLbl.TextColor3 = PM_SUB
+    scanLbl.TextSize = 9
+    scanLbl.Font = Enum.Font.Gotham
+    scanLbl.TextXAlignment = Enum.TextXAlignment.Center
+    scanLbl.TextYAlignment = Enum.TextYAlignment.Center
+    scanLbl.ZIndex = 73
+    scanLbl.Parent = scanRow
+    PadMon.statusLbl = scanLbl
+
+    local rBtn = Instance.new("TextButton")
+    rBtn.Name = "RefreshPads"
+    rBtn.Size = UDim2.new(1, 0, 0, 26)
+    rBtn.BackgroundColor3 = pmAccent()
+    rBtn.BackgroundTransparency = 0.15
+    rBtn.BorderSizePixel = 0
+    rBtn.Text = ""
+    rBtn.AutoButtonColor = false
+    rBtn.LayoutOrder = 100
+    rBtn.ZIndex = 73
+    rBtn.Parent = body
+    pmCorner(rBtn, 6)
+    PadMon.refreshBtn = rBtn
+
+    local rIcon = Instance.new("ImageLabel")
+    rIcon.Size = UDim2.new(0, 12, 0, 12)
+    rIcon.Position = UDim2.new(0, 10, 0.5, -6)
+    rIcon.BackgroundTransparency = 1
+    rIcon.Image = "rbxassetid://7734051052"
+    rIcon.ImageColor3 = PM_TEXT
+    rIcon.ZIndex = 74
+    rIcon.Parent = rBtn
+
+    local rLbl = Instance.new("TextLabel")
+    rLbl.Size = UDim2.new(1, -30, 1, 0)
+    rLbl.Position = UDim2.new(0, 26, 0, 0)
+    rLbl.BackgroundTransparency = 1
+    rLbl.Text = "REFRESH PAD DETECTION"
+    rLbl.TextColor3 = PM_TEXT
+    rLbl.TextSize = 10
+    rLbl.Font = Enum.Font.GothamBold
+    rLbl.TextXAlignment = Enum.TextXAlignment.Center
+    rLbl.TextYAlignment = Enum.TextYAlignment.Center
+    rLbl.ZIndex = 74
+    rLbl.Parent = rBtn
+    PadMon.refreshLbl = rLbl
+
+    pcall(function()
+        Window:onAccent(function(c)
+            if st and st.Parent then st.Color = c end
+            if ic and ic.Parent then ic.ImageColor3 = c end
+            if rBtn and rBtn.Parent then rBtn.BackgroundColor3 = c end
+            if prevBtn and prevBtn.Parent then prevBtn.BackgroundColor3 = c end
+            if nextBtn and nextBtn.Parent then nextBtn.BackgroundColor3 = c end
+            for _, g in pairs(PadMon.groups) do
+                if g.bar and g.bar.Parent then g.bar.BackgroundColor3 = c end
+            end
+        end)
+    end)
+
+    list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        if PadMon.open and frame.Parent then pmResize(true) end
+    end)
+
+    local drag, start, moved = false, nil, 0
+    local origX, origY = 250, 92
+    header.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            drag = true
+            moved = 0
+            start = inp.Position
+            origX = frame.Position.X.Offset
+            origY = frame.Position.Y.Offset
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(inp)
+        if drag and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+            local d = inp.Position - start
+            moved = math.max(moved, math.abs(d.X) + math.abs(d.Y))
+            frame.Position = UDim2.new(0.5, origX + d.X, 0, origY + d.Y)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            if drag and moved > 6 then
+                Library._layout = Library._layout or {}
+                Library._layout.PadMonitor = {
+                    X = math.floor(frame.Position.X.Offset),
+                    Y = math.floor(frame.Position.Y.Offset),
+                }
+            end
+            drag = false
+        end
+    end)
+    header.MouseButton1Click:Connect(function()
+        if moved > 6 then return end
+        pmSetOpen(not PadMon.open)
+    end)
+
+    task.defer(function()
+        local L = Library._layout
+        if L and L.PadMonitor and frame.Parent then
+            frame.Position = UDim2.new(0.5, L.PadMonitor.X or 250, 0, L.PadMonitor.Y or 92)
+        end
+    end)
+
+    pmSetOpen(true, true)
+    pmSetVisible(S.PadMonitorVisible)
+    task.defer(function() pmResize(true) end)
+end
+
+local function updatePadMonitor(force)
+    if not PadMon.frame or not PadMon.frame.Parent then return end
+    if not force and (not PadMon.visible or not PadMon.open) then return end
+    local totalFree, totalBusy, totalFull = 0, 0, 0
+    for _, mode in ipairs(PAD_MODES) do
+        local list = DUEL_PADS[mode]
+        local cap = tonumber(mode:match("^(%d+)")) or 1
+        local free, busy, full = 0, 0, 0
+        for i, p in ipairs(list) do
+            local cur, max, isFull = padState(p.pos, cap)
+            local col, txt
+            if cur <= 0 then
+                col, txt = PAD_GREEN, "EMPTY"
+                free += 1
+            elseif isFull then
+                col, txt = PAD_RED, "FULL"
+                full += 1
+            else
+                col, txt = PAD_YELLOW, "IN USE"
+                busy += 1
+            end
+            local row = PadMon.rows[mode] and PadMon.rows[mode][i]
+            if row then
+                row.dot.BackgroundColor3 = col
+                row.count.Text = cur .. "/" .. max
+                row.count.TextColor3 = col
+                row.status.Text = txt
+                row.status.TextColor3 = col
+            end
+        end
+        totalFree += free totalBusy += busy totalFull += full
+        local g = PadMon.groups[mode]
+        if g then
+            if g.summary then g.summary.Text = string.format("E%d  U%d  F%d", free, busy, full) end
+            if g.frame then
+                g.frame.Visible = (g.page == PadMon.page)
+            end
+        end
+    end
+    if PadMon.statusLbl then
+        PadMon.statusLbl.Text = string.format("Live scan  •  Empty %d   In use %d   Full %d", totalFree, totalBusy, totalFull)
+    end
+    pmResize(false)
+end
+
+pmSetPage = function(p)
+    PadMon.page = math.clamp(p, 1, 2)
+    if PadMon.pageLbl then
+        PadMon.pageLbl.Text = "Page " .. PadMon.page .. " / 2"
+    end
+    updatePadMonitor(true)
+end
+
+local function forceRefreshPads()
+    refreshPadStructs(true)
+    updatePadMonitor(true)
+end
+
+-- ============================================================
+-- ANTI-PLAYER STATE (CLEANED)
+-- ============================================================
+local AP = {
+    Blacklist = {}, Whitelist = {},
+    AutoKill = false, Method = "Gun", KillInterval = 0.1, Hits = 5,
+    Kills = 0,
+    Syncing = false,
+    listDropdown = nil, whiteDropdown = nil, statusPara = nil,
+}
+
+-- ============ AUTO FARM LOOP 1v1 (2 ACCOUNTS) ============
+local farmToggles = {}
+local farmStatusPara = nil
+
+local function activeFarm()
+    for i = 1, 4 do
+        if S.FarmEnabled[i] then return i end
+    end
+    return nil
+end
+
+local function setFarm(idx, on)
+    on = on and true or false
+    if on then
+        for i = 1, 4 do
+            if i ~= idx and S.FarmEnabled[i] then
+                S.FarmEnabled[i] = false
+                local t = farmToggles[i]
+                if t and t.Set then pcall(function() t:Set(false) end) end
+            end
+        end
+    end
+    S.FarmEnabled[idx] = on
+end
+
+local function stopAllFarm()
+    for i = 1, 4 do
+        S.FarmEnabled[i] = false
+        local t = farmToggles[i]
+        if t and t.Set then pcall(function() t:Set(false) end) end
+    end
+    RN_Walk.cancel = true
+end
+
+local farmBusy, farmLast = false, 0
+task.spawn(function()
+    while true do
+        task.wait(0.25)
+        if Library._destroyed then return end
+        local idx = activeFarm()
+        if idx and not farmBusy then
+            if not inMatch() then
+                if os.clock() - farmLast >= math.max(0.4, S.FarmInterval) then
+                    local pad = DUEL_PADS["1v1"][idx]
+                    local root, hum = getRoot(), getHum()
+                    if pad and root and hum and hum.Health > 0 then
+                        if (root.Position - pad.pos).Magnitude > 4 then
+                            local cur, max, full = padState(pad.pos, 1)
+                            if not (S.PadSkipOccupied and full) then
+                                farmBusy = true
+                                farmLast = os.clock()
+                                pcall(teleportToPad, pad.pos)
+                                farmBusy = false
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+local function buildFarmStatus()
+    local idx = activeFarm()
+    if not idx then
+        return "Loop: OFF\nAccount 1 = LEFT, Account 2 = RIGHT (same section)."
+    end
+    local pad = DUEL_PADS["1v1"][idx]
+    local state
+    if inMatch() then
+        state = "IN DUEL - loop paused"
+    else
+        local root = getRoot()
+        if root and (root.Position - pad.pos).Magnitude <= 4 then
+            state = "ON PAD - waiting for opponent"
+        else
+            local cur, max, full = padState(pad.pos, 1)
+            if S.PadSkipOccupied and full then
+                state = "PAD TAKEN - waiting"
+            else
+                state = "LOBBY - will teleport"
+            end
+        end
+    end
+    return string.format("Loop: Section %d %s\nState: %s", pad.section, pad.side, state)
+end
+
+-- ============================================================
+-- ANTI-PLAYER SYSTEM (BLACKLIST ONLY)
+-- ============================================================
+local function apPlayerNames()
+    local t = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then t[#t + 1] = p.Name end
+    end
+    table.sort(t)
+    if #t == 0 then t = { "(no other players)" } end
+    return t
+end
+
+local function apCount(map)
+    local n = 0
+    for _ in pairs(map) do n += 1 end
+    return n
+end
+
+local function apSyncDropdown(dd, map)
+    if not dd then return end
+    local names = apPlayerNames()
+    pcall(function() dd:Refresh(names) end)
+    local sel = {}
+    for _, n in ipairs(names) do
+        if map[n] then sel[#sel + 1] = n end
+    end
+    AP.Syncing = true
+    pcall(function() dd:Set(sel) end)
+    AP.Syncing = false
+end
+
+local function apRefreshLists()
+    apSyncDropdown(AP.listDropdown, AP.Blacklist)
+    apSyncDropdown(AP.whiteDropdown, AP.Whitelist)
+end
+
+local function apKillPlayer(plr, method, hits)
+    if not plr or plr == LocalPlayer then return false end
+    if AP.Whitelist[plr.Name] then return false end
+    local char = plr.Character
+    if not char or not char:IsDescendantOf(Workspace) then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local rt = char:FindFirstChild("HumanoidRootPart")
+    if not hum or not rt or hum.Health <= 0 or not rt.Parent then return false end
+    local pos = rt.Position
+    hits = math.max(1, hits or AP.Hits)
+
+    if method == "Gun" or method == "Both" then
+        if ShootGun then
+            pcall(equip, "gun")
+            for _ = 1, hits do
+                pcall(function() ShootGun:FireServer(pos, pos, rt, pos) end)
+            end
+        end
+    end
+    if method == "Knife" or method == "Both" then
+        pcall(equip, "knife")
+        local dir = Vector3.new(0, 0, -1)
+        if ThrowStart then
+            pcall(function() ThrowStart:FireServer(pos - dir * 2, dir) end)
+        end
+        for _ = 1, hits do
+            if Stab then pcall(function() Stab:FireServer(rt) end) end
+            if ThrowHit then pcall(function() ThrowHit:FireServer(rt, pos) end) end
+        end
+    end
+    AP.Kills += 1
+    return true
+end
+
+local function apKillBlacklistOnce()
+    local n = 0
+    for name in pairs(AP.Blacklist) do
+        local plr = Players:FindFirstChild(name)
+        if plr and apKillPlayer(plr, AP.Method, AP.Hits) then n += 1 end
+    end
+    return n
+end
+
+task.spawn(function()
+    while true do
+        task.wait(math.max(0.05, AP.KillInterval))
+        if Library._destroyed then return end
+        if AP.AutoKill and not S.CrashAllEnabled then
+            apKillBlacklistOnce()
+        end
+    end
+end)
+
+local apRefreshToken = 0
+local function apQueueRefresh()
+    apRefreshToken += 1
+    local myToken = apRefreshToken
+    task.delay(0.6, function()
+        if Library._destroyed then return end
+        if myToken ~= apRefreshToken then return end
+        apRefreshLists()
+    end)
+end
+Players.PlayerAdded:Connect(function(plr)
+    apQueueRefresh()
+end)
+Players.PlayerRemoving:Connect(function() apQueueRefresh() end)
+
+local function buildAPStatus()
+    return string.format(
+        "Blacklist: %d   Whitelist: %d\nAuto Kill: %s\nMethod: %s   Hits: %d   Interval: %.2fs\nKill passes sent: %d",
+        apCount(AP.Blacklist), apCount(AP.Whitelist),
+        AP.AutoKill and "ON" or "OFF",
+        AP.Method, AP.Hits, AP.KillInterval,
+        AP.Kills
+    )
+end
+
+-- Build the panel + start live loops
+buildPadMonitor()
+
+PadMon.refreshBtn.MouseButton1Click:Connect(function()
+    if Library.Locked then return end
+    forceRefreshPads()
+    if PadMon.refreshLbl then
+        PadMon.refreshLbl.Text = "REFRESHED!"
+        task.delay(1, function()
+            if PadMon.refreshLbl and PadMon.refreshLbl.Parent then
+                PadMon.refreshLbl.Text = "REFRESH PAD DETECTION"
+            end
+        end)
+    end
+    Library:Notify("Pad detection refreshed.", 2, "Pad Monitor", "refresh-cw")
+end)
+PadMon.refreshBtn.MouseEnter:Connect(function()
+    TweenService:Create(PadMon.refreshBtn, TweenInfo.new(0.15), { BackgroundTransparency = 0 }):Play()
+end)
+PadMon.refreshBtn.MouseLeave:Connect(function()
+    TweenService:Create(PadMon.refreshBtn, TweenInfo.new(0.15), { BackgroundTransparency = 0.15 }):Play()
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(math.max(0.4, S.PadMonitorInterval))
+        if Library._destroyed then return end
+        updatePadMonitor(false)
+    end
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(1)
+        if Library._destroyed then return end
+        if farmStatusPara then pcall(function() farmStatusPara:Set({ Title = "Farm Status", Content = buildFarmStatus() }) end) end
+        if AP.statusPara then pcall(function() AP.statusPara:Set({ Title = "Anti-Player Status", Content = buildAPStatus() }) end) end
+    end
+end)
+
+-- Public API
+function Window:SetPadMonitorVisible(v) pmSetVisible(v) end
+function Window:TogglePadMonitor(force)
+    pmSetVisible((force == nil) and not PadMon.visible or force)
+end
+function Window:ResetPadMonitorPosition()
+    Library._layout = Library._layout or {}
+    Library._layout.PadMonitor = nil
+    if PadMon.frame and PadMon.frame.Parent then
+        PadMon.frame.Position = UDim2.new(0.5, 250, 0, 92)
+    end
+end
+
+-- // [9] SLIDER LOCK HELPER
+local function setSliderEnabled(flag, enabled, lockText)
+    local el = Library._elements and Library._elements[flag]
+    if not el or not el.Frame then return end
+    local f = el.Frame
+    local gate = f:FindFirstChild("RN_Gate")
+    if not gate then
+        gate = Instance.new("Frame")
+        gate.Name = "RN_Gate"
+        gate.Size = UDim2.new(1, 0, 1, 0)
+        gate.BackgroundColor3 = Color3.fromRGB(8, 8, 10)
+        gate.BackgroundTransparency = 0.35
+        gate.BorderSizePixel = 0
+        gate.ZIndex = 60
+        gate.Active = true
+        gate.Parent = f
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 8)
+        c.Parent = gate
+        local lbl = Instance.new("TextLabel")
+        lbl.Name = "LockLabel"
+        lbl.Size = UDim2.new(1, -12, 1, 0)
+        lbl.Position = UDim2.new(0, 6, 0, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = lockText or "LOCKED"
+        lbl.TextColor3 = Color3.fromRGB(235, 235, 240)
+        lbl.TextTransparency = 0.15
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 11
+        lbl.TextXAlignment = Enum.TextXAlignment.Center
+        lbl.ZIndex = 61
+        lbl.Parent = gate
+    end
+    local lbl = gate:FindFirstChild("LockLabel")
+    if lbl and lockText then lbl.Text = lockText end
+    gate.Visible = not enabled
+end
+
+local function applyGates()
+    setSliderEnabled("MVSD_KillGunBurst",   S.BurstMode, "Enable BURST MODE first")
+    setSliderEnabled("MVSD_KillKnifeBurst", S.BurstMode, "Enable BURST MODE first")
+    setSliderEnabled("MVSD_LagBatch",       S.BatchMode, "Enable BATCH MODE first")
+end
+
+-- // [9b] ACTION ADAPTER
+local function showAction(cfg)
+    local yes = cfg.ConfirmText or "Apply"
+    local no  = cfg.CancelText or "Revert"
+    local payload = {
+        Title = cfg.Title,
+        Content = cfg.Content, Text = cfg.Content, Message = cfg.Content, Desc = cfg.Content,
+        Icon = cfg.Icon or "alert-triangle",
+        Danger = true,
+        ConfirmText = yes, YesText = yes, OkText = yes,
+        CancelText = no,  NoText = no,
+        OnConfirm = cfg.OnConfirm, OnYes = cfg.OnConfirm, Callback = cfg.OnConfirm,
+        OnCancel = cfg.OnCancel,  OnNo = cfg.OnCancel,
+        RequireConfirm = true,
+    }
+    local targets = {
+        { o = Library, n = "Action" }, { o = Library, n = "ShowAction" },
+        { o = Library, n = "ShowActionConfirm" }, { o = Library, n = "ActionConfirm" },
+        { o = Library, n = "Confirm" }, { o = Window, n = "Action" },
+        { o = Window, n = "ShowAction" }, { o = Window, n = "ShowActionConfirm" },
+        { o = Window, n = "ActionConfirm" }, { o = Window, n = "Confirm" },
+    }
+    for _, t in ipairs(targets) do
+        local fn = t.o and t.o[t.n]
+        if type(fn) == "function" then
+            if pcall(fn, t.o, payload) then return true end
+            if pcall(fn, payload) then return true end
+        end
+    end
+    return false
+end
+
+local lastBurstPrompt = 0
+local function burstGuard(kind, value, flag, apply)
+    apply(value)
+    if value <= 20 then return end
+    if Library._actionOpen or Library._confirmOpen then return end
+    local now = os.clock()
+    if now - lastBurstPrompt < 2 then return end
+    lastBurstPrompt = now
+    local shown = showAction({
+        Title = "High Burst Warning",
+        Content = string.format(
+            "%dx %s burst is above the safe limit (20x).\nThis can cause heavy character delay / rubber-banding and high ping.\n\nApply anyway?",
+            value, kind),
+        Icon = "alert-triangle",
+        ConfirmText = "Apply", CancelText = "Revert",
+        OnConfirm = function()
+            Library:Notify(value .. "x " .. kind .. " burst applied. Watch your ping!", 4, "Kill All", "flame")
+        end,
+        OnCancel = function()
+            apply(20)
+            local el = Library._elements and Library._elements[flag]
+            if el and el.Object and el.Object.Set then
+                pcall(function() el.Object:Set(20) end)
+            end
+            Library:Notify("Reverted to 20x (safe limit).", 3, "Kill All", "shield")
+        end,
+    })
+    if not shown then
+        Library:Notify("Warning: " .. value .. "x " .. kind .. " burst WILL cause character delay!", 5, "Kill All", "alert-triangle")
+    end
+end
+
+-- // [9c] INTERFACE VISIBILITY HELPERS
+local function findLibGui()
+    if Window and Window._gui then return Window._gui end
+    local parents = {}
+    pcall(function() table.insert(parents, game:GetService("CoreGui")) end)
+    pcall(function()
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if pg then table.insert(parents, pg) end
+    end)
+    if typeof(gethui) == "function" then
+        pcall(function() local h = gethui(); if h then table.insert(parents, h) end end)
+    end
+    for _, p in ipairs(parents) do
+        if p then
+            local g = p:FindFirstChild("Ro-NetriumV4") or p:FindFirstChild("ZethHubV5")
+            if g then return g end
+        end
+    end
+    return nil
+end
+local function setNamedVisible(names, v)
+    local g = findLibGui()
+    if not g then return end
+    for _, d in ipairs(g:GetDescendants()) do
+        for _, n in ipairs(names) do
+            if d.Name == n and d:IsA("GuiObject") then
+                pcall(function() d.Visible = v end)
+            end
+        end
+    end
+end
+local function setKeybindList(v)
+    if Window and Window.ToggleKeybindList then
+        pcall(function() Window:ToggleKeybindList(v) end)
+    else
+        setNamedVisible({"KeybindList"}, v)
+    end
+end
+local function setQuickBar(v)
+    if Window and Window.SetQuickBarVisible then
+        pcall(function() Window:SetQuickBarVisible(v) end)
+    else
+        setNamedVisible({"QuickBar"}, v)
+    end
+end
+local function setNetStats(v)
+    if Window and Window.SetNetStatsBarVisible then
+        pcall(function() Window:SetNetStatsBarVisible(v) end)
+    else
+        setNamedVisible({"NetPerformanceBar", "NetStatsBar", "SidebarNetStats"}, v)
+    end
+end
+
+-- // [10] UI CONSTRUCTION
+local Main = Window:CreateTab("Main", "crosshair")
+local Binds = Window:CreateTab("Keybind", "key")
+
+Main:CreateSection("Auto Shoot")
+local tAutoShoot = Main:CreateToggle({Name = "Auto Shoot", Icon = "target", Flag = "MVSD_AutoShoot", Default = false,
+    Tooltip = "Automatically shoots the nearest enemy while holding a gun",
+    Callback = function(v) S.AutoShootEnabled = v end})
+
+local tAutoEquipGun = Main:CreateToggle({
+    Name = "Auto Equip Gun", Icon = "package", Flag = "MVSD_AutoEquipGun", Default = false,
+    Tooltip = "- Keeps a gun equipped automatically\n- Auto-paused while Kill Knife, Crash All, knife Server Lag is active",
+    Callback = function(v)
+        AutoEquipGun.Enabled = v
+        if v then pcall(equip, "gun") end
+        Library:Notify(v and "Auto Equip Gun ON." or "Auto Equip Gun OFF.", 3, "Auto Equip", "package")
+    end})
+
+Main:CreateToggle({Name = "Wall Check", Icon = "shield", Flag = "MVSD_WallCheck", Default = true,
+    Tooltip = "Only shoot enemies you can actually see",
+    Callback = function(v) S.WallCheck = v end})
+Main:CreateSlider({Name = "Auto Shoot Cooldown", Icon = "timer", Min = 0.01, Max = 6, Default = 2.50, Step = 0.05, Flag = "MVSD_AutoShootCooldown",
+    Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.AutoShootCooldown = v end})
+
+Main:CreateSection("Silent Aim (Manual)")
+local tSilentAim = Main:CreateToggle({Name = "Enable Silent Aim Manual", Icon = "crosshair", Flag = "MVSD_SilentAim", Default = false,
+    Tooltip = "On-screen method: each manual click hits ONE enemy nearest to your aim",
+    Callback = function(v)
+        S.SilentAimEnabled = v
+        Library:Notify(v and "Silent Aim ON, 1 target per click" or "Silent Aim OFF.", 3, "Silent Aim", "crosshair")
+    end})
+Main:CreateToggle({Name = "Silent Aim Wall Check", Icon = "shield", Flag = "MVSD_SilentWall", Default = true,
+    Tooltip = "ON = bullets never go through walls",
+    Callback = function(v) S.SilentAimWallCheck = v end})
+Main:CreateDropdown({Name = "Aim Part", Icon = "user", Options = {"Leg", "Arm", "Torso", "Head"},
+    Default = "Torso", Flag = "MVSD_SilentPart",
+    Callback = function(v) S.SilentAimPart = v end})
+Main:CreateSlider({Name = "Aim Max Distance", Icon = "gauge", Min = 50, Max = 1500, Default = 400, Step = 10, Flag = "MVSD_SilentMaxDist",
+    Format = function(v) return tostring(v) .. " studs" end,
+    Callback = function(v) S.SilentAimMaxDist = v end})
+Main:CreateParagraph({Title = "Silent Aim Info", Icon = "info",
+    Content = "On-screen method, only works while holding a gun and clicking anywhere\nTargets are limited to the enemy team of your match within Aim Max Distance\nEach click hits ONE enemy nearest to your aim point"})
+
+Main:CreateSection("Kill All (Ultra Fast)")
+local tKillGun = Main:CreateToggle({Name = "Kill All Gun", Icon = "crosshair", Flag = "MVSD_KillGun", Default = false,
+    Tooltip = "High-speed shooting, pauses Knife kill",
+    Callback = function(v) S.KillGunEnabled = v end})
+local tKillKnife = Main:CreateToggle({Name = "Kill All Knife", Icon = "sword", Flag = "MVSD_KillKnife", Default = false,
+    Tooltip = "High-speed throwing, auto-paused if Kill Gun is ON",
+    Callback = function(v) S.KillKnifeEnabled = v end})
+Main:CreateSlider({Name = "Kill Gun Delay", Icon = "timer", Min = 0.01, Max = 0.5, Default = 0.01, Step = 0.01, Flag = "MVSD_KillGunDelay",
+    Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.KillGunDelay = v end})
+Main:CreateSlider({Name = "Kill Knife Delay", Icon = "timer", Min = 0.01, Max = 0.5, Default = 0.01, Step = 0.01, Flag = "MVSD_KillKnifeDelay",
+    Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.KillKnifeDelay = v end})
+
+Main:CreateToggle({Name = "Burst Mode", Icon = "layers", Flag = "MVSD_BurstMode", Default = false,
+    Tooltip = "Unlocks the burst sliders below, OFF = 1 hit per tick",
+    Callback = function(v)
+        S.BurstMode = v
+        applyGates()
+        if v then Library:Notify("Burst Mode ON, burst sliders unlocked", 4, "Burst", "layers")
+        else Library:Notify("Burst Mode OFF, burst forced to 1x", 3, "Burst", "shield") end
+    end})
+Main:CreateSlider({Name = "Kill Gun Burst", Icon = "layers", Min = 1, Max = 30, Default = 5, Step = 1, Flag = "MVSD_KillGunBurst",
+    Format = function(v) return tostring(v) .. "x" end,
+    Callback = function(v) burstGuard("Gun", v, "MVSD_KillGunBurst", function(n) S.KillGunBurst = n end) end})
+Main:CreateSlider({Name = "Kill Knife Burst", Icon = "layers", Min = 1, Max = 30, Default = 5, Step = 1, Flag = "MVSD_KillKnifeBurst",
+    Format = function(v) return tostring(v) .. "x" end,
+    Callback = function(v) burstGuard("Knife", v, "MVSD_KillKnifeBurst", function(n) S.KillKnifeBurst = n end) end})
+Main:CreateButton({Name = "Kill All Gun (Once)", Icon = "target",
+    Callback = function() killGunPass() Library:Notify("Kill All Gun burst executed.", 3, "Kill All", "crosshair") end})
+Main:CreateButton({Name = "Kill All Knife (Once)", Icon = "sword",
+    Callback = function() killKnifePass() Library:Notify("Kill All Knife burst executed.", 3, "Kill All", "sword") end})
+Main:CreateParagraph({Title = "Burst Warning", Icon = "alert-triangle",
+    Content = "Burst sliders are Locked until Burst Mode is ON\nRecommended: keep Burst Mode OFF for normal use, or 5x-10x for Extra Attack Speed"})
+
+Main:CreateSection("Kill All Reach (No Distance)")
+Main:CreateToggle({Name = "Ignore Lobby / Pad Filter", Icon = "unlock", Flag = "MVSD_KillLobby", Default = true,
+    Tooltip = "ON = enemies who teleport to lobby or stand near pads are STILL targeted",
+    Callback = function(v)
+        S.KillIncludeLobby = v
+        Library:Notify(v and "Lobby filter OFF - all enemies targeted." or "Lobby filter ON - match only.", 3, "Kill Reach", "unlock")
+    end})
+Main:CreateToggle({Name = "No Distance (Spoof Origin)", Icon = "globe", Flag = "MVSD_KillSpoof", Default = true,
+    Tooltip = "Sends the shot origin at the target position so the server distance check always passes",
+    Callback = function(v)
+        S.KillSpoofOrigin = v
+        Library:Notify(v and "No-Distance ON (origin spoofed)." or "No-Distance OFF (real origin).", 3, "Kill Reach", "globe")
+    end})
+Main:CreateSlider({Name = "Kill Max Distance (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 3000, Default = 0, Step = 10, Flag = "MVSD_KillMaxDist",
+    Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
+    Callback = function(v) S.KillMaxDist = v end})
+Main:CreateToggle({Name = "Knife Throw Assist", Icon = "send", Flag = "MVSD_KnifeThrow", Default = true,
+    Tooltip = "Fires ThrowStart with a spoofed origin before ThrowHit/Stab so long-range knives register",
+    Callback = function(v) S.KnifeThrowAssist = v end})
+Main:CreateToggle({Name = "Knife Reach Assist (TP)", Icon = "navigation", Flag = "MVSD_KnifeReach", Default = false,
+    Tooltip = "Experimental: briefly hops next to the target then returns. Guarantees knife kills at any range",
+    Callback = function(v)
+        S.KnifeReachAssist = v
+        Library:Notify(v and "Reach Assist ON - expect small camera jumps." or "Reach Assist OFF.", 3, "Kill Reach", "navigation")
+    end})
+Main:CreateSlider({Name = "Reach Assist Cooldown", Icon = "timer", Min = 0.2, Max = 2, Default = 0.35, Step = 0.05, Flag = "MVSD_KnifeReachCD",
+    Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.KnifeReachCooldown = v end})
+Main:CreateToggle({Name = "Allow Same Team", Icon = "users", Flag = "MVSD_KillAnyTeam", Default = false,
+    Tooltip = "ON = also hits players on your own team (use with care)",
+    Callback = function(v) S.KillAnyTeam = v end})
+
+-- Player Tab
+local Player = Window:CreateTab("Player", "user")
+Player:CreateSection("Movement")
+local pMove = Player:CreateToggle({Name = "Movement", Icon = "activity", Flag = "MVSD_Movement", Default = false,
+    Callback = function(v) M:SetWalkSpeedActive(v) end})
+local pWalk = Player:CreateSlider({Name = "Walk Speed", Icon = "gauge", Min = 0, Max = 200, Default = 16, Step = 1, Flag = "MVSD_WalkSpeed",
+    Callback = function(v) M:SetWalkSpeed(v) end})
+local pMode = Player:CreateDropdown({Name = "Movement Mode", Icon = "list", Options = {"Normal", "CFrame", "SafeWalk"},
+    Default = "Normal", Flag = "MVSD_MoveMode", Callback = function(v) S.MovementMode = v end})
+
+Player:CreateSection("Jump")
+local pInf = Player:CreateToggle({Name = "Infinite Jump", Icon = "chevron-up", Flag = "MVSD_InfJump", Default = false,
+    Callback = function(v) M:SetInfJump(v) end})
+local pJumpEn = Player:CreateToggle({Name = "Jump Power", Icon = "chevron-up", Flag = "MVSD_JumpEnable", Default = false,
+    Callback = function(v) M:SetJumpPowerActive(v) end})
+local pJumpVal = Player:CreateSlider({Name = "Jump Power Value", Icon = "gauge", Min = 50, Max = 1000, Default = 50, Step = 1,
+    Flag = "MVSD_JumpPower", Callback = function(v) M:SetJumpPower(v) end})
+
+Player:CreateSection("Character")
+local tUnanchor = Player:CreateToggle({Name = "Auto Unanchor Character", Icon = "unlock", Flag = "MVSD_AutoUnanchor", Default = false,
+    Tooltip = "Lets you move during the 5-second prep freeze",
+    Callback = function(v)
+        S.AutoUnanchor = v
+        Library:Notify(v and "Auto Unanchor ON." or "Auto Unanchor OFF.", 3, "Character", "unlock")
+    end})
+Player:CreateParagraph({Title = "Auto Unanchor", Icon = "info",
+    Content = "Keeps your character unanchored and removes freeze constraints\nLets you move during the 5s pre-round countdown"})
+
+Player:CreateSection("Anti AFK")
+Player:CreateToggle({Name = "Anti AFK / Idle", Icon = "timer", Flag = "MVSD_AntiAFK", Default = true,
+    Tooltip = "Prevents the 20-minute idle kick",
+    Callback = function(v)
+        S.AntiAFK = v
+        Library:Notify(v and "Anti AFK ON." or "Anti AFK OFF.", 3, "Anti AFK", "timer")
+    end})
+Player:CreateParagraph({Title = "Anti AFK", Icon = "info",
+    Content = "Resets the idle timer periodically so the 20-minute AFK kick never triggers\nKeep ON while idling in lobby or farming"})
+
+Player:CreateSection("ESP")
+Player:CreateToggle({Name = "ESP Player", Icon = "eye", Flag = "MVSD_ESP", Default = false,
+    Tooltip = "Match-only ESP, destroys library ESP to prevent overlap",
+    Callback = function(v)
+        S.ESPEnabled = v
+        ESP.Enabled = v
+        if not v then
+            espClearAll()
+        else
+            clearLibraryESP()
+            if Library and Library._elements and Library._elements["ESPPlayerToggle"] then
+                local el = Library._elements["ESPPlayerToggle"]
+                if el and el.Object and el.Object.Set then
+                    pcall(function() el.Object:Set(false) end)
+                end
+            end
+        end
+    end})
+Player:CreateToggle({Name = "ESP Names", Icon = "type", Flag = "MVSD_ESPNames", Default = true,
+    Callback = function(v) S.ESPNames = v ESP.Names = v espClearAll() end})
+Player:CreateToggle({Name = "ESP Distance", Icon = "gauge", Flag = "MVSD_ESPDistance", Default = true,
+    Callback = function(v) S.ESPDistance = v ESP.Distance = v espClearAll() end})
+Player:CreateSlider({Name = "ESP Match Range", Icon = "gauge", Min = 100, Max = 2000, Default = 300, Step = 10, Flag = "MVSD_ESPRange",
+    Format = function(v) return tostring(v) .. " studs" end, Callback = function(v) S.ESPRange = v ESP.Range = v end})
+Player:CreateParagraph({Title = "Note", Icon = "info",
+    Content = "Esp only shows your current match/in-game"})
+
+-- Two-Way Sync for Movement
+if not AimEnv.RN_MWrapped then
+    AimEnv.RN_MWrapped = true
+    local function wrap(name, key)
+        local orig = M[name]
+        M[name] = function(self, v, ...)
+            orig(self, v, ...)
+            if AimEnv.RN_Syncing then return end
+            AimEnv.RN_Syncing = true
+            local tg = AimEnv.RN_SyncTargets or {}
+            local obj = tg[key]
+            if obj and obj.Set then pcall(obj.Set, obj, v) end
+            AimEnv.RN_Syncing = false
+        end
+    end
+    wrap("SetInfJump", "InfJump")
+    wrap("SetWalkSpeedActive", "Move")
+    wrap("SetWalkSpeed", "Walk")
+    wrap("SetJumpPowerActive", "JumpEn")
+    wrap("SetJumpPower", "JumpVal")
+end
+AimEnv.RN_SyncTargets = { InfJump = pInf, Move = pMove, Walk = pWalk, JumpEn = pJumpEn, JumpVal = pJumpVal }
+
+-- Misc Tab
+local Misc = Window:CreateTab("Misc", "skull")
+
+Misc:CreateSection("Crash All")
+local tCrashAll = Misc:CreateToggle({Name = "Crash All", Icon = "x-circle", Flag = "MVSD_CrashAll", Default = false,
+    Tooltip = "105 knife throws per enemy, pauses Kill All and Auto Shoot",
+    Callback = function(v) S.CrashAllEnabled = v lagStart = nil end})
+Misc:CreateSlider({Name = "Crash All Delay", Icon = "clock", Min = 0.05, Max = 0.3, Default = 0.1, Step = 0.01, Flag = "MVSD_CrashDelay",
+    Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.CrashAllDelay = v end})
+Misc:CreateParagraph({Title = "Crash Mode (Super)", Icon = "flame",
+    Content = "105 knife throws per enemy each tick for 1s\nKill phase: hits 4 enemies, then waits 0.5s, repeats automatically"})
+
+Misc:CreateSection("Server Lag")
+Misc:CreateToggle({Name = "Server Lag", Icon = "wifi", Flag = "MVSD_Lag", Default = false,
+    Callback = function(v) S.LagEnabled = v end})
+Misc:CreateDropdown({Name = "Select Remote", Icon = "send", Options = {"ThrowHit", "ThrowStart", "ShootGun", "Stab"}, Default = "ThrowHit", Flag = "MVSD_LagRemote", Callback = function(v) S.LagRemote = v end})
+Misc:CreateSlider({Name = "Cooldown Send", Icon = "timer", Min = 0.01, Max = 0.5, Default = 0.01, Step = 0.01, Flag = "MVSD_LagDelay",
+    Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.LagDelay = v end})
+Misc:CreateToggle({Name = "Batch Mode", Icon = "layers", Flag = "MVSD_BatchMode", Default = false,
+    Tooltip = "Unlocks How Much Send, OFF = 1 remote per tick",
+    Callback = function(v)
+        S.BatchMode = v
+        applyGates()
+        if v then Library:Notify("Batch Mode ON - main delay source", 5, "Server Lag", "alert-triangle")
+        else Library:Notify("Batch Mode OFF, send forced to 1", 3, "Server Lag", "shield") end
+    end})
+Misc:CreateSlider({Name = "How Much Send", Icon = "layers", Min = 1, Max = 9999, Default = 25, Step = 1, Flag = "MVSD_LagBatch",
+    Format = function(v) return tostring(v) .. "x" end,
+    Callback = function(v) S.LagBatch = v
+        if v > 100 then
+            Library:Notify("Warning: " .. v .. "x send batch is very heavy - expect delay!", 5, "Server Lag", "alert-triangle")
+        end
+    end})
+Misc:CreateParagraph({Title = "Delay Source", Icon = "alert-triangle",
+    Content = "How Much Send only affects Server Lag\nStart at 5-25x. Above 100x causes heavy character delay\nDo not stack high Batch with high Burst Mode"})
+
+Misc:CreateSection("Anti Lag")
+Misc:CreateToggle({Name = "Anti Lag", Icon = "shield", Flag = "MVSD_AntiLag", Default = false,
+    Tooltip = "Removes gun-shot VFX spam that lags mobile",
+    Callback = function(v)
+        S.AntiLagEnabled = v
+        AL.Enabled = v
+        if v then
+            alCount, alWindow, alSpamUntil = 0, os.clock(), 0
+            alInitialSweep()
+            Library:Notify("Anti Lag ON.", 3, "Anti Lag", "shield")
+        else
+            Library:Notify("Anti Lag OFF.", 3, "Anti Lag", "shield")
+        end
+    end})
+Misc:CreateToggle({Name = "Remove Gun FX", Icon = "sparkles", Flag = "MVSD_AntiLagFX", Default = true,
+    Callback = function(v) S.AntiLagFX = v AL.RemoveFX = v end})
+Misc:CreateToggle({Name = "Mute Spam Sounds", Icon = "bell", Flag = "MVSD_AntiLagSounds", Default = true,
+    Callback = function(v) S.AntiLagSounds = v AL.MuteSounds = v end})
+Misc:CreateSlider({Name = "Anti Lag Limit", Icon = "gauge", Min = 5, Max = 9999, Default = 15, Step = 1, Flag = "MVSD_AntiLagLimit",
+    Format = function(v) return tostring(v) .. "/s" end,
+    Callback = function(v) S.AntiLagLimit = v AL.MaxObjectsPerSecond = v end})
+Misc:CreateParagraph({Title = "Anti Lag", Icon = "info",
+    Content = "Detects spam parts and visual effects such as gun sounds, gun FX, etc."})
+
+-- // [10b] AUTO FARM TAB
+local Duel = Window:CreateTab("Auto Farm", "swords")
+
+Duel:CreateSection("Live-Pad Monitor Panel")
+local tPadMon = Duel:CreateToggle({
+    Name = "Show Pad Monitor Panel", Icon = "eye", Flag = "MVSD_PadMonitor", Default = true,
+    Tooltip = "Show/hide the floating Live Pad Monitor frame",
+    Callback = function(v)
+        S.PadMonitorVisible = v
+        pmSetVisible(v)
+        if v then updatePadMonitor(true) end
+        Library:Notify(v and "Pad Monitor shown." or "Pad Monitor hidden.", 2, "Pad Monitor", v and "eye" or "eye-off")
+    end})
+Duel:CreateSlider({
+    Name = "Monitor Refresh Interval", Icon = "timer", Flag = "MVSD_PadMonInterval",
+    Min = 0.5, Max = 5, Default = 1, Step = 0.1,
+    Format = function(v) return string.format("%.1fs", v) end,
+    Callback = function(v) S.PadMonitorInterval = v end})
+Duel:CreateButton({Name = "Collapse / Expand Monitor", Icon = "chevron-down",
+    Callback = function()
+        pmSetOpen(not PadMon.open)
+        if PadMon.open then updatePadMonitor(true) end
+    end})
+Duel:CreateButton({Name = "Reset Monitor Position", Icon = "navigation",
+    Callback = function()
+        Window:ResetPadMonitorPosition()
+        Library:Notify("Pad Monitor position reset.", 2, "Pad Monitor", "navigation")
+    end})
+Duel:CreateButton({Name = "Force Refresh Detection", Icon = "refresh-cw",
+    Tooltip = "Same action as the REFRESH button inside the monitor panel",
+    Callback = function()
+        forceRefreshPads()
+        Library:Notify("Pad detection refreshed", 2, "Pad Monitor", "refresh-cw")
+    end})
+Duel:CreateParagraph({Title = "Monitor Info", Icon = "info",
+    Content = "Use the << PREV and NEXT >> buttons inside the monitor frame to switch between 1v1/2v2 and 3v3/4v4 pads.\nThis keeps the panel short and clean on mobile screens."})
+
+Duel:CreateSection("Auto Farm Loop 1v1")
+farmToggles[2] = Duel:CreateToggle({
+    Name = "Loop 1v1 - Section 1 LEFT", Icon = "refresh-cw", Flag = "MVSD_Farm_S1Left", Default = false,
+    Tooltip = "Account 1 picks LEFT. Teleports outside then onto the pad, Pauses during duels",
+    Callback = function(v) setFarm(2, v) end})
+farmToggles[1] = Duel:CreateToggle({
+    Name = "Loop 1v1 - Section 1 RIGHT", Icon = "refresh-cw", Flag = "MVSD_Farm_S1Right", Default = false,
+    Tooltip = "Account 2 picks RIGHT, Meets the LEFT account and duels automatically.",
+    Callback = function(v) setFarm(1, v) end})
+farmToggles[3] = Duel:CreateToggle({
+    Name = "Loop 1v1 - Section 2 LEFT", Icon = "refresh-cw", Flag = "MVSD_Farm_S2Left", Default = false,
+    Tooltip = "Section 2 left pad loop",
+    Callback = function(v) setFarm(3, v) end})
+farmToggles[4] = Duel:CreateToggle({
+    Name = "Loop 1v1 - Section 2 RIGHT", Icon = "refresh-cw", Flag = "MVSD_Farm_S2Right", Default = false,
+    Tooltip = "Section 2 right pad loop",
+    Callback = function(v) setFarm(4, v) end})
+
+farmStatusPara = Duel:CreateParagraph({ Title = "Farm Status", Content = buildFarmStatus(), Icon = "activity" })
+
+Duel:CreateButton({Name = "Stop All Farm Loops", Icon = "x-circle",
+    Callback = function()
+        stopAllFarm()
+        Library:Notify("All farm loops stopped.", 3, "Duel", "x-circle")
+    end})
+
+Duel:CreateParagraph({Title = "How To Farm (2 Accounts)", Icon = "info",
+    Content = "Account 1: Enable Section 1 Left/Section 2 Left\nAccount 2: Enable Section 1 Right/Section 2 Right"})
+
+Duel:CreateSection("Pad Settings")
+Duel:CreateToggle({Name = "Instant Teleport (no walk)", Icon = "navigation", Flag = "MVSD_PadTP", Default = true,
+    Tooltip = "ON = teleport outside lobby then straight to the pad. OFF = curved walk.",
+    Callback = function(v) S.PadTeleportMode = v end})
+Duel:CreateToggle({Name = "Skip If Pad Occupied", Icon = "shield", Flag = "MVSD_PadSkip", Default = true,
+    Tooltip = "Loop waits if somebody else already stands on your chosen pad",
+    Callback = function(v) S.PadSkipOccupied = v end})
+Duel:CreateSlider({Name = "Loop Check Interval", Icon = "timer", Min = 0.5, Max = 6, Default = 1.5, Step = 0.1, Flag = "MVSD_FarmInterval",
+    Format = function(v) return string.format("%.1fs", v) end,
+    Callback = function(v) S.FarmInterval = v end})
+
+Duel:CreateSection("Go to Pad Duels (Manual)")
+Duel:CreateButton({Name = "Go To Empty Pad 1v1", Icon = "navigation",
+    Tooltip = "Automatically picks a Free pad (never a full one)",
+    Callback = function() task.spawn(gotoPadSmart, "1v1") end})
+Duel:CreateButton({Name = "Go To Empty Pad 2v2", Icon = "navigation",
+    Callback = function() task.spawn(gotoPadSmart, "2v2") end})
+Duel:CreateButton({Name = "Go To Empty Pad 3v3", Icon = "navigation",
+    Callback = function() task.spawn(gotoPadSmart, "3v3") end})
+Duel:CreateButton({Name = "Go To Empty Pad 4v4", Icon = "navigation",
+    Callback = function() task.spawn(gotoPadSmart, "4v4") end})
+Duel:CreateButton({Name = "Stop Walking", Icon = "x-circle",
+    Callback = function() RN_Walk.cancel = true Library:Notify("Walk cancelled", 2, "Duel", "x-circle") end})
+
+-- // [10c] ANTI-PLAYER TAB (CLEANED)
+local Anti = Window:CreateTab("Anti-Player", "shield")
+
+Anti:CreateSection("Player Selection")
+AP.listDropdown = Anti:CreateMultiDropdown({
+    Name = "Blacklist Players", Icon = "user", Flag = "MVSD_AP_Blacklist",
+    Options = apPlayerNames(), Default = {}, Placeholder = "None selected",
+    Tooltip = "Pick the players you want removed. List auto-refreshes when someone joins or leaves.",
+    Callback = function(list)
+        if AP.Syncing then return end
+        AP.Blacklist = {}
+        if type(list) == "table" then
+            for _, n in ipairs(list) do AP.Blacklist[tostring(n)] = true end
+        end
+    end})
+AP.whiteDropdown = Anti:CreateMultiDropdown({
+    Name = "Whitelist (Partner Account)", Icon = "badge-check", Flag = "MVSD_AP_Whitelist",
+    Options = apPlayerNames(), Default = {}, Placeholder = "None selected",
+    Tooltip = "Your second farming account goes here. Whitelisted players are NEVER killed.",
+    Callback = function(list)
+        if AP.Syncing then return end
+        AP.Whitelist = {}
+        if type(list) == "table" then
+            for _, n in ipairs(list) do AP.Whitelist[tostring(n)] = true end
+        end
+    end})
+Anti:CreateButton({Name = "Refresh Player List", Icon = "refresh-cw",
+    Tooltip = "Re-scan every player currently in this server",
+    Callback = function()
+        apRefreshLists()
+        Library:Notify("Player list refreshed (" .. tostring(#Players:GetPlayers() - 1) .. " others).", 3, "Anti-Player", "refresh-cw")
+    end})
+Anti:CreateParagraph({Title = "Selection Info", Icon = "info",
+    Content = "Blacklist = If the player is on the blacklist, turn on Auto kill Selected Players to kill them\nWhitelist = The player will not be hit by kill all when Auto Kill all Selected players is on, because it is specifically for blasklist players"})
+
+Anti:CreateSection("Auto Kill Selected")
+local tAPKill = Anti:CreateToggle({
+    Name = "Auto Kill Selected Players", Icon = "crosshair", Flag = "MVSD_AP_AutoKill", Default = false,
+    Tooltip = "Continuously kills every blacklisted player, any distance, any team, even in lobby",
+    Callback = function(v)
+        AP.AutoKill = v
+        Library:Notify(v and "Anti-Player kill ON." or "Anti-Player kill OFF.", 3, "Anti-Player", v and "crosshair" or "shield")
+    end})
+Anti:CreateDropdown({
+    Name = "Kill Method", Icon = "list", Flag = "MVSD_AP_Method",
+    Options = { "Gun", "Knife", "Both" }, Default = "Gun",
+    Tooltip = "Gun is the most reliable at long range. Both = double pressure, more remote traffic.",
+    Callback = function(v) AP.Method = v end})
+Anti:CreateSlider({
+    Name = "Kill Interval", Icon = "timer", Flag = "MVSD_AP_Interval",
+    Min = 0.05, Max = 1, Default = 0.1, Step = 0.05,
+    Format = function(v) return string.format("%.2fs", v) end,
+    Callback = function(v) AP.KillInterval = v end})
+Anti:CreateSlider({
+    Name = "Hits Per Tick", Icon = "layers", Flag = "MVSD_AP_Hits",
+    Min = 1, Max = 20, Default = 5, Step = 1,
+    Format = function(v) return tostring(v) .. "x" end,
+    Callback = function(v) AP.Hits = v end})
+Anti:CreateButton({Name = "Kill Selected Once", Icon = "target",
+    Callback = function()
+        local n = apKillBlacklistOnce()
+        Library:Notify(n > 0 and ("Hit " .. n .. " blacklisted player(s).") or "No valid blacklisted target.", 3, "Anti-Player", n > 0 and "check-circle" or "x-circle")
+    end})
+
+Anti:CreateSection("Status")
+AP.statusPara = Anti:CreateParagraph({ Title = "Anti-Player Status", Content = buildAPStatus(), Icon = "activity" })
+
+-- // [11] KEYBIND TAB
+-- Helper notifikasi keybind (taruh sebelum Binds:CreateSection)
+local function bindNotify(label, state, icon)
+    Library:Notify(
+        label .. "  " .. (state and "Play" or "Stop"),
+        2, "Keybind",
+        state and (icon or "check-circle") or "x-circle"
+    )
+end
+
+Binds:CreateSection("Combat Binds")
+Binds:CreateKeybind({Name = "Kill All Gun", Icon = "crosshair", Flag = "Bind_KillGun",
+    CurrentKeybind = Enum.KeyCode.G, Tooltip = "Toggle Kill All Gun ON/OFF",
+    Callback = function()
+        tKillGun:Set(not S.KillGunEnabled)
+        bindNotify("Kill All Gun", S.KillGunEnabled, "crosshair")
+    end})
+Binds:CreateKeybind({Name = "Kill All Knife", Icon = "sword", Flag = "Bind_KillKnife",
+    CurrentKeybind = Enum.KeyCode.H, Tooltip = "Toggle Kill All Knife ON/OFF",
+    Callback = function()
+        tKillKnife:Set(not S.KillKnifeEnabled)
+        bindNotify("Kill All Knife", S.KillKnifeEnabled, "sword")
+    end})
+Binds:CreateKeybind({Name = "Crash All", Icon = "x-circle", Flag = "Bind_CrashAll",
+    CurrentKeybind = Enum.KeyCode.T, Tooltip = "Toggle Crash All ON/OFF",
+    Callback = function()
+        tCrashAll:Set(not S.CrashAllEnabled)
+        bindNotify("Crash All", S.CrashAllEnabled, "flame")
+    end})
+Binds:CreateKeybind({Name = "Auto Shoot", Icon = "target", Flag = "Bind_AutoShoot",
+    CurrentKeybind = Enum.KeyCode.Y, Tooltip = "Toggle Auto Shoot ON/OFF",
+    Callback = function()
+        tAutoShoot:Set(not S.AutoShootEnabled)
+        bindNotify("Auto Shoot", S.AutoShootEnabled, "target")
+    end})
+Binds:CreateKeybind({Name = "Auto Equip Gun", Icon = "package", Flag = "Bind_AutoEquipGun",
+    CurrentKeybind = Enum.KeyCode.V, Tooltip = "Toggle Auto Equip Gun ON/OFF",
+    Callback = function()
+        if tAutoEquipGun then
+            tAutoEquipGun:Set(not AutoEquipGun.Enabled)
+            bindNotify("Auto Equip Gun", AutoEquipGun.Enabled, "package")
+        end
+    end})
+Binds:CreateKeybind({Name = "Auto Unanchor", Icon = "unlock", Flag = "Bind_Unanchor",
+    CurrentKeybind = Enum.KeyCode.U, Tooltip = "Toggle Auto Unanchor Character ON/OFF",
+    Callback = function()
+        if tUnanchor then
+            tUnanchor:Set(not S.AutoUnanchor)
+            bindNotify("Auto Unanchor", S.AutoUnanchor, "unlock")
+        end
+    end})
+
+Binds:CreateSection("Farm Binds")
+Binds:CreateKeybind({Name = "Farm S1 Left", Icon = "refresh-cw", Flag = "Bind_FarmS1L",
+    CurrentKeybind = Enum.KeyCode.F3, Tooltip = "Toggle Farm Loop Section 1 LEFT",
+    Callback = function()
+        local t = farmToggles[2]
+        if t then
+            t:Set(not S.FarmEnabled[2])
+            bindNotify("Farm S1 Left", S.FarmEnabled[2], "refresh-cw")
+        end
+    end})
+Binds:CreateKeybind({Name = "Farm S1 Right", Icon = "refresh-cw", Flag = "Bind_FarmS1R",
+    CurrentKeybind = Enum.KeyCode.F4, Tooltip = "Toggle Farm Loop Section 1 RIGHT",
+    Callback = function()
+        local t = farmToggles[1]
+        if t then
+            t:Set(not S.FarmEnabled[1])
+            bindNotify("Farm S1 Right", S.FarmEnabled[1], "refresh-cw")
+        end
+    end})
+Binds:CreateKeybind({Name = "Farm S2 Left", Icon = "refresh-cw", Flag = "Bind_FarmS2L",
+    CurrentKeybind = Enum.KeyCode.F5, Tooltip = "Toggle Farm Loop Section 2 LEFT",
+    Callback = function()
+        local t = farmToggles[3]
+        if t then
+            t:Set(not S.FarmEnabled[3])
+            bindNotify("Farm S2 Left", S.FarmEnabled[3], "refresh-cw")
+        end
+    end})
+Binds:CreateKeybind({Name = "Farm S2 Right", Icon = "refresh-cw", Flag = "Bind_FarmS2R",
+    CurrentKeybind = Enum.KeyCode.F7, Tooltip = "Toggle Farm Loop Section 2 RIGHT",
+    Callback = function()
+        local t = farmToggles[4]
+        if t then
+            t:Set(not S.FarmEnabled[4])
+            bindNotify("Farm S2 Right", S.FarmEnabled[4], "refresh-cw")
+        end
+    end})
+
+Binds:CreateSection("Interface & Visibility")
+Binds:CreateKeybind({Name = "Hide/Show Interface", Icon = "eye", Flag = "Bind_ToggleUI",
+    CurrentKeybind = Enum.KeyCode.RightControl, Tooltip = "Toggle the whole interface",
+    Callback = function() Window:Toggle() end})
+Binds:CreateToggle({Name = "Show Keybind List", Icon = "key", Flag = "RN_ShowKeybindList", Default = not IS_MOBILE,
+    Callback = function(v) setKeybindList(v) end})
+Binds:CreateToggle({Name = "Show Quick Bar 1", Icon = "gauge", Flag = "RN_ShowQuickBar", Default = not IS_MOBILE,
+    Callback = function(v) setQuickBar(v) end})
+Binds:CreateToggle({Name = "Show Net Performance", Icon = "activity", Flag = "RN_ShowNetStats", Default = not IS_MOBILE,
+    Callback = function(v) setNetStats(v) end})
+Binds:CreateToggle({Name = "Show Pad Monitor", Icon = "grid", Flag = "RN_ShowPadMonitor", Default = true,
+    Callback = function(v)
+        S.PadMonitorVisible = v
+        pmSetVisible(v)
+        if tPadMon then pcall(function() tPadMon:Set(v) end) end
+    end})
+
+setKeybindList(not IS_MOBILE)
+setQuickBar(not IS_MOBILE)
+setNetStats(not IS_MOBILE)
+pmSetVisible(true)
+
+task.defer(applyGates)
+task.defer(function()
+    forceRefreshPads()
+    apRefreshLists()
+end)
+
+-- // [12] CLEANUP ON DESTROY
+if Window._extraCleanups then
+    table.insert(Window._extraCleanups, function()
+        stopAllFarm()
+        S.KillGunEnabled = false
+        S.KillKnifeEnabled = false
+        S.KnifeReachAssist = false
+        S.CrashAllEnabled = false
+        S.LagEnabled = false
+        ESP.Enabled = false
+        AutoEquipGun.Enabled = false
+        AP.AutoKill = false
+        espClearAll()
+        clearTracers()
+        pcall(function() if PadMon.frame and PadMon.frame.Parent then PadMon.frame:Destroy() end end)
+        pcall(function() if PadMon.ownGui and PadMon.ownGui.Parent then PadMon.ownGui:Destroy() end end)
+    end)
+end
+
+-- // [13] STARTUP: RESET CHARACTER ONCE
+task.spawn(function()
+    task.wait(3)
+    if Library._destroyed then return end
+    local done = false
+    local conn
+    conn = LocalPlayer.CharacterAdded:Connect(function(c)
+        if done then return end
+        done = true
+        if conn then pcall(function() conn:Disconnect() end) end
+        local h = c:WaitForChild("Humanoid", 5)
+        if h then
+            task.wait(0.4)
+            Library:Notify("Character reset, speed normalized", 3, "Startup", "refresh-cw")
+        end
+    end)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local ok = false
+    if hum then ok = pcall(function() hum.Health = 0 end) end
+    if (not ok or not hum) and char then
+        pcall(function() char:BreakJoints() end)
+    end
+    task.delay(8, function()
+        if not done and conn then pcall(function() conn:Disconnect() end) end
+    end)
+end)
+
+Library:Notify("Thank you for using this script!", 6, "Ro-Netrium", "flame")
