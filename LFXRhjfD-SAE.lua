@@ -7,7 +7,7 @@ local LocalPlayer = Players.LocalPlayer
 -- =========================================================
 -- LOAD LIBRARY
 -- =========================================================
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Uo2iQnNhD/Super-Database/refs/heads/main/Release-Library.luau"))()
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/LEKz4VKd-BASERNET/refs/heads/main/jyoVHJa8-Library.luau"))()
 
 if type(Library) ~= "table" then
     error("[ZethHub] Library failed to load.", 0)
