@@ -22,10 +22,10 @@ local Window = Library:CreateWindow({
 if not Window then return end
 
 -- // [1b] DEFAULT THEME = BLOOD MOON
-pcall(function() Library:SetTheme("Blood Moon") end)
+pcall(function() Library:SetTheme("Deep Sea") end)
 pcall(function()
     local tp = Library._elements and Library._elements["RoNet_ThemePreset"]
-    if tp and tp.Object and tp.Object.Set then tp.Object:Set("Blood Moon") end
+    if tp and tp.Object and tp.Object.Set then tp.Object:Set("Deep Sea") end
     local rb = Library._elements and Library._elements["RoNet_Rainbow"]
     if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
 end)
