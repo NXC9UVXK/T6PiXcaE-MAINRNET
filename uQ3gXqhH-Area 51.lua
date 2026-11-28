@@ -12,7 +12,7 @@ local LocalPlayer = Players.LocalPlayer
 
 --// LOAD RO-NETRIUM LIBRARY (latest version)
 local okLib, Library = pcall(function()
-    return loadstring(game:HttpGet("https://raw.githubusercontent.com/Uo2iQnNhD/Super-Database/refs/heads/main/Release-Library.luau"))()
+    return loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/LEKz4VKd-BASERNET/refs/heads/main/jyoVHJa8-Library.luau"))()
 end)
 if not okLib or type(Library) ~= "table" then
     local msg = "Failed to load Ro-netrium Library: " .. tostring(Library)
