@@ -643,7 +643,7 @@ Buff:CreateButton({
 Name = "All Method [Working]",
 Icon = "wrench",
 Callback = function()
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/s65xKCrM-Method.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/fJoKiecq-LOCALRNET/refs/heads/main/sNrEsJx5-Buffer.lua"))()
 end,
 })
 
