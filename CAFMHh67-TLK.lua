@@ -1374,7 +1374,7 @@ Other:CreateButton({
 Name = "Teleport Items [Beta]",
 Icon = "map-pin",
 Callback = function()
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/F7V7b5vB-Teleporter%20Items.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/fJoKiecq-LOCALRNET/refs/heads/main/k8VvAge3-Teleporter.lua"))()
 end,
 })
 
