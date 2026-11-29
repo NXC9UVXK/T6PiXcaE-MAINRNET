@@ -13,7 +13,7 @@ local Window = (Library.SafeCreateWindow or Library.CreateWindow)(Library, {
 Title = "Ro-Netrium",
 Subtitle = "Powered by Zaycapcay & Zeutron",
 Tags = {
-{Text = "RNET-A12", Icon = "sparkles", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.fromRGB(0, 0, 0)},
+{Text = "RNET-A13", Icon = "sparkles", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.fromRGB(0, 0, 0)},
 {Text = "TLK PRISON", Icon = "shield", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.fromRGB(0, 0, 0)},
 },
 --// [2] Dashboard bawaan DIMUNCULKAN
