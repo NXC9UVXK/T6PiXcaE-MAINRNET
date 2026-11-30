@@ -404,7 +404,7 @@ do
 end
 
 --// ---------- STEALER HEALTH / KILL AURA V2 (separate scope) ----------
--- Stealer Health (StopSign) + TOOL EQUIP BLACKLIST
+-- Stealer Health (StopSign) + TOOL EQUIP BLACKLIST (CLICK UNEQUIP METHOD)
 do
 	local SUPPORTED_TOOLS = {"StopSign"}
 	local TOOL_LOOKUP = {}
@@ -414,7 +414,7 @@ do
 	local TOOL_BLACKLIST_NAMES = {
 		"Pickaxe", "Axe", "PoliceBaton", "Shovel", "Pipe", "Knife", "Crowbar",
 		"Bat", "Musket", "StopSign", "AK-47", "SprayPaint", "Taser",
-		"Screwdriver", "Pliers", "Handsaw", "Hammer",
+		"Screwdriver", "Pliers", "Handsaw", "Hammer", "Fist",
 	}
 	local TOOL_BLACKLIST = {}
 	for _, name in ipairs(TOOL_BLACKLIST_NAMES) do
@@ -427,22 +427,84 @@ do
 	local SMOOTH_OFFSET = 0.3
 	local RANDOM_DELAY = {0.02, 0.08}
 
+	--// ===== CONFIG CLICK UNEQUIP =====
+	local UNEQUIP_DELAY = 0.35  -- delay tunggu kotak biru / equip ke-register
+	local UNEQUIP_RETRY = 3     -- ulang klik jika masih equipped
+	local CLICK_HOLD    = 0.03  -- durasi tekan tombol
+	local AFTER_CLICK   = 0.15  -- jeda setelah klik sebelum cek status
+
+	local VirtualInputManager = game:GetService("VirtualInputManager")
+
+	--// tombol hotbar klasik: slot 1-9 = One..Nine, slot 10 = Zero
+	local SLOT_KEYS = {
+		Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three,
+		Enum.KeyCode.Four, Enum.KeyCode.Five, Enum.KeyCode.Six,
+		Enum.KeyCode.Seven, Enum.KeyCode.Eight, Enum.KeyCode.Nine,
+		Enum.KeyCode.Zero,
+	}
+
 	_G.UniversalAura = false
 	local lastAttackTime = 0
 	local attackCount = 0
 	local killCount = 0
 
-	--// ===== EQUIP GUARD SYSTEM =====
+	--// ===== EQUIP GUARD SYSTEM (CLICK METHOD) =====
 	local guardConnections = {}
 	local charChildConn = nil
+	local backpackConn = nil
 	local lastWarnTime = 0
 	local WARN_COOLDOWN = 2 --// anti-spam notify (detik)
 
-	local function warnEquip()
+	local slotMap = setmetatable({}, {__mode = "k"})   -- [tool] = nomor slot
+	local nextSlot = 1
+	local unequipping = setmetatable({}, {__mode = "k"}) -- anti dobel proses
+
+	local function warnEquip(toolName, success)
 		local now = tick()
 		if now - lastWarnTime < WARN_COOLDOWN then return end
 		lastWarnTime = now
-		Notify("Stealer Health", "Stealer Health: Equip Tools is prohibited because it will cause a kick from the server", 6, "x")
+		if success then
+			Notify("Stealer Health", ("Protection: %s removed, equip tool causes kick from server!"):format(toolName or "Tool"), 6, "x")
+		else
+			Notify("Stealer Health", ("Unequip %s failed! Manually release now!"):format(toolName or "Tool"), 6, "x")
+		end
+	end
+
+	--// Track urutan slot hotbar (tool yang equipped tetap pegang slotnya)
+	local function hookBackpack()
+		if backpackConn then
+			pcall(function() backpackConn:Disconnect() end)
+			backpackConn = nil
+		end
+		local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+		if not bp then return end
+		slotMap = setmetatable({}, {__mode = "k"})
+		nextSlot = 1
+		for _, child in ipairs(bp:GetChildren()) do
+			if child:IsA("Tool") then
+				slotMap[child] = nextSlot
+				nextSlot += 1
+			end
+		end
+		backpackConn = bp.ChildAdded:Connect(function(child)
+			if child:IsA("Tool") and not slotMap[child] then
+				slotMap[child] = nextSlot
+				nextSlot += 1
+			end
+		end)
+	end
+
+	--// METHOD INTI: klik 1x tombol slot (kotak biru) => toggle unequip native
+	local function clickUnequipOnce(tool)
+		local slot = slotMap[tool]
+		local key = slot and SLOT_KEYS[slot]
+		if not key then return false end
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(true, key, false, game)
+			task.wait(CLICK_HOLD)
+			VirtualInputManager:SendKeyEvent(false, key, false, game)
+		end)
+		return true
 	end
 
 	local function forceUnequip(tool)
@@ -450,10 +512,39 @@ do
 		if not TOOL_BLACKLIST[tool.Name:lower()] then return end
 		local char = LocalPlayer.Character
 		if not char or tool.Parent ~= char then return end
-		local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-		if not backpack then return end
-		pcall(function() tool.Parent = backpack end)
-		warnEquip()
+		if unequipping[tool] then return end
+		unequipping[tool] = true
+
+		task.spawn(function()
+			-- 1. DELAY: tunggu equip / kotak biru muncul & ke-register server
+			task.wait(UNEQUIP_DELAY)
+
+			for _ = 1, UNEQUIP_RETRY do
+				local c = LocalPlayer.Character
+				if not c or tool.Parent ~= c then break end
+
+				-- 2. KLIK 1x slot hotbar tool (sama seperti klik manual di kotak biru)
+				clickUnequipOnce(tool)
+				task.wait(AFTER_CLICK)
+				if tool.Parent ~= c then break end
+
+				-- 3. FALLBACK: API native yang dipanggil core saat slot biru diklik
+				local hum = c:FindFirstChildOfClass("Humanoid")
+				if hum then pcall(function() hum:UnequipTools() end) end
+				task.wait(AFTER_CLICK)
+				if tool.Parent ~= c then break end
+			end
+
+			unequipping[tool] = nil
+
+			-- 4. NOTIFICATION setelah proses selesai
+			local c = LocalPlayer.Character
+			if not c or tool.Parent ~= c then
+				warnEquip(tool.Name, true)
+			else
+				warnEquip(tool.Name, false)
+			end
+		end)
 	end
 
 	local function sweepEquipped()
@@ -471,6 +562,10 @@ do
 			pcall(function() charChildConn:Disconnect() end)
 			charChildConn = nil
 		end
+		if backpackConn then
+			pcall(function() backpackConn:Disconnect() end)
+			backpackConn = nil
+		end
 		for _, c in ipairs(guardConnections) do
 			pcall(function() c:Disconnect() end)
 		end
@@ -483,6 +578,7 @@ do
 			charChildConn = nil
 		end
 		if not char then return end
+		hookBackpack() --// refresh nomor slot tiap respawn
 		charChildConn = char.ChildAdded:Connect(function(child)
 			if not _G.UniversalAura then return end
 			if child:IsA("Tool") and TOOL_BLACKLIST[child.Name:lower()] then
@@ -2028,33 +2124,56 @@ Target:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "- Choos
 Target:CreateParagraph({Title = "INFORMATION", Icon = "shield", Content = "One Hit Need More Weapons, 3-5 Weapons for One-Hit Kills"})
 
 --// ---------- TARGET ESP (separate scope + cleanup) ----------
+--// ==========================================================
+--// TARGET ESP MULTI-DROPDOWN + BUTTON EXECUTE
+--// Pilih banyak player (>=2), lalu tekan "Execute ESP Targets"
+--// ==========================================================
 do
-	local CurrentTarget = nil
-	local TargetData = nil
+	local SelectedTargets = {}   -- list nama hasil pilihan multi-dropdown
+	local ActiveTargets = {}     -- [player] = true (sedang di-ESP)
+	local TargetData = {}        -- [player] = {billboard, highlight, ...}
+	local CharConns = {}         -- [player] = CharacterAdded connection
 	local UpdateConnection = nil
-	local CharacterConnection = nil
 	local RemovingConnection = nil
 
-	local function clearTargetESP()
-		if UpdateConnection then UpdateConnection:Disconnect() UpdateConnection = nil end
-		if CharacterConnection then CharacterConnection:Disconnect() CharacterConnection = nil end
-		if TargetData then
+	--// Hapus visual saja (target tetap aktif, respawn di-handle CharacterAdded)
+	local function removeVisuals(player)
+		local data = TargetData[player]
+		if data then
 			pcall(function()
-				if TargetData.billboard then TargetData.billboard:Destroy() end
-				if TargetData.highlight then TargetData.highlight:Destroy() end
+				if data.billboard then data.billboard:Destroy() end
+				if data.highlight then data.highlight:Destroy() end
 			end)
-			TargetData = nil
+			TargetData[player] = nil
 		end
-		CurrentTarget = nil
 	end
 
-	local function setupTargetESP(char)
-		if not char or not CurrentTarget then return end
+	--// Hapus total 1 target (visual + koneksi + status aktif)
+	local function clearTargetESP(player)
+		removeVisuals(player)
+		local conn = CharConns[player]
+		if conn then pcall(function() conn:Disconnect() end) CharConns[player] = nil end
+		ActiveTargets[player] = nil
+	end
+
+	local function clearAllTargetESP()
+		if UpdateConnection then UpdateConnection:Disconnect() UpdateConnection = nil end
+		local keys = {}
+		for plr in pairs(ActiveTargets) do table.insert(keys, plr) end
+		for _, plr in ipairs(keys) do clearTargetESP(plr) end
+		local rest = {}
+		for plr in pairs(TargetData) do table.insert(rest, plr) end
+		for _, plr in ipairs(rest) do removeVisuals(plr) end
+	end
+
+	local function setupTargetESP(player, char)
+		if not player or not char then return end
 		if Library._destroyed then return end
 		local head = char:FindFirstChild("Head") or char:WaitForChild("Head", 3)
 		local hum = char:FindFirstChild("Humanoid") or char:WaitForChild("Humanoid", 3)
 		local hrp = char:FindFirstChild("HumanoidRootPart") or char:WaitForChild("HumanoidRootPart", 3)
 		if not head or not hum or not hrp then return end
+		removeVisuals(player)
 		local targetColor = Color3.fromRGB(255, 50, 50)
 		if head:FindFirstChild("PlayerESP_GUI") then head.PlayerESP_GUI:Destroy() end
 		if char:FindFirstChild("PlayerESP_HL") then char.PlayerESP_HL:Destroy() end
@@ -2082,7 +2201,7 @@ do
 		local nameLabel = Instance.new("TextLabel")
 		nameLabel.Size = UDim2.new(1, 0, 0, 14)
 		nameLabel.BackgroundTransparency = 1
-		nameLabel.Text = "[Target] " .. CurrentTarget.Name
+		nameLabel.Text = "[Target] " .. player.Name
 		nameLabel.TextColor3 = targetColor
 		nameLabel.TextStrokeTransparency = 0
 		nameLabel.Font = Enum.Font.GothamBold
@@ -2126,98 +2245,134 @@ do
 		hpLabel.TextSize = 11
 		hpLabel.Parent = billboard
 
-		TargetData = {
+		TargetData[player] = {
 			billboard = billboard, highlight = highlight, hpFill = hpFill,
 			hpLabel = hpLabel, distanceLabel = distanceLabel, humanoid = hum, hrp = hrp, character = char,
 		}
 	end
 
+	--// SATU loop untuk SEMUA target
 	local function startTargetUpdateLoop()
-		if UpdateConnection then UpdateConnection:Disconnect() end
+		if UpdateConnection then UpdateConnection:Disconnect() UpdateConnection = nil end
 		UpdateConnection = RunService.RenderStepped:Connect(function()
 			if Library._destroyed then
 				if UpdateConnection then UpdateConnection:Disconnect() UpdateConnection = nil end
 				return
 			end
-			if not CurrentTarget or not TargetData then return end
-			pcall(function()
-				local hum, hrp = TargetData.humanoid, TargetData.hrp
-				local fill, hpLabel, distLabel = TargetData.hpFill, TargetData.hpLabel, TargetData.distanceLabel
-				if not hum or not hum.Parent or not hrp or not hrp.Parent then
-					clearTargetESP()
-					return
-				end
-				local currentHP = math.floor(hum.Health)
-				local maxHP = math.floor(hum.MaxHealth)
-				local percent = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-				fill.Size = UDim2.new(percent, 0, 1, 0)
-				hpLabel.Text = string.format("HP: %d/%d", currentHP, maxHP)
-				if percent > 0.6 then
-					fill.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
-					hpLabel.TextColor3 = Color3.fromRGB(0, 255, 0)
-				elseif percent > 0.3 then
-					fill.BackgroundColor3 = Color3.fromRGB(255, 200, 0)
-					hpLabel.TextColor3 = Color3.fromRGB(255, 200, 0)
-				else
-					fill.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
-					hpLabel.TextColor3 = Color3.fromRGB(255, 0, 0)
-				end
-				local myChar = LocalPlayer.Character
-				local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
-				if myHRP then
-					local distance = (myHRP.Position - hrp.Position).Magnitude
-					distLabel.Text = string.format("[%dm]", math.floor(distance))
-					if distance < 15 then distLabel.TextColor3 = Color3.fromRGB(255, 50, 50)
-					elseif distance < 40 then distLabel.TextColor3 = Color3.fromRGB(255, 200, 0)
-					else distLabel.TextColor3 = Color3.fromRGB(255, 255, 255) end
-				end
-			end)
-		end)
-	end
-
-	local function setTarget(player)
-		clearTargetESP()
-		if not player or player == LocalPlayer then return end
-		CurrentTarget = player
-		if player.Character then
-			setupTargetESP(player.Character)
-			startTargetUpdateLoop()
-		end
-		CharacterConnection = player.CharacterAdded:Connect(function(char)
-			if Library._destroyed then return end
-			if CurrentTarget == player then
-				task.wait(0.5)
-				setupTargetESP(char)
-				startTargetUpdateLoop()
+			if not next(ActiveTargets) then
+				if UpdateConnection then UpdateConnection:Disconnect() UpdateConnection = nil end
+				return
+			end
+			local myChar = LocalPlayer.Character
+			local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+			for player, data in pairs(TargetData) do
+				pcall(function()
+					local hum, hrp = data.humanoid, data.hrp
+					local fill, hpLabel, distLabel = data.hpFill, data.hpLabel, data.distanceLabel
+					if not hum or not hum.Parent or not hrp or not hrp.Parent then
+						removeVisuals(player) -- mati/respawn: visual dihapus, target TETAP aktif
+						return
+					end
+					local currentHP = math.floor(hum.Health)
+					local maxHP = math.floor(hum.MaxHealth)
+					local percent = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+					fill.Size = UDim2.new(percent, 0, 1, 0)
+					hpLabel.Text = string.format("HP: %d/%d", currentHP, maxHP)
+					if percent > 0.6 then
+						fill.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+						hpLabel.TextColor3 = Color3.fromRGB(0, 255, 0)
+					elseif percent > 0.3 then
+						fill.BackgroundColor3 = Color3.fromRGB(255, 200, 0)
+						hpLabel.TextColor3 = Color3.fromRGB(255, 200, 0)
+					else
+						fill.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+						hpLabel.TextColor3 = Color3.fromRGB(255, 0, 0)
+					end
+					if myHRP then
+						local distance = (myHRP.Position - hrp.Position).Magnitude
+						distLabel.Text = string.format("[%dm]", math.floor(distance))
+						if distance < 15 then distLabel.TextColor3 = Color3.fromRGB(255, 50, 50)
+						elseif distance < 40 then distLabel.TextColor3 = Color3.fromRGB(255, 200, 0)
+						else distLabel.TextColor3 = Color3.fromRGB(255, 255, 255) end
+					end
+				end)
 			end
 		end)
 	end
 
+	--// Dipanggil oleh BUTTON EXECUTE
+	local function applyTargets(nameList)
+		clearAllTargetESP()
+		local applied = 0
+		for _, name in ipairs(nameList or {}) do
+			local plr = Players:FindFirstChild(name)
+			if plr and plr ~= LocalPlayer then
+				ActiveTargets[plr] = true
+				if plr.Character then setupTargetESP(plr, plr.Character) end
+				CharConns[plr] = plr.CharacterAdded:Connect(function(char)
+					if Library._destroyed then return end
+					if ActiveTargets[plr] then
+						task.wait(0.5)
+						setupTargetESP(plr, char)
+					end
+				end)
+				applied = applied + 1
+			end
+		end
+		if applied > 0 then startTargetUpdateLoop() end
+		return applied
+	end
+
 	RemovingConnection = Players.PlayerRemoving:Connect(function(player)
 		if Library._destroyed then return end
-		if CurrentTarget == player then clearTargetESP() end
+		if ActiveTargets[player] then clearTargetESP(player) end
+		for i = #SelectedTargets, 1, -1 do
+			if SelectedTargets[i] == player.Name then table.remove(SelectedTargets, i) end
+		end
 	end)
 
 	local function getPlayerNames()
-		local names = {"None"}
+		local names = {}
 		for _, plr in ipairs(Players:GetPlayers()) do
 			if plr ~= LocalPlayer then table.insert(names, plr.Name) end
 		end
 		return names
 	end
 
-	local TargetDropdown = Target:CreateDropdown({
-		Name = "Select Target",
-		Options = getPlayerNames(),
-		Default = "None",
-		Flag = "TargetDropdownFlag",
+	--// MULTI-DROPDOWN: hanya menyimpan pilihan, TIDAK langsung apply
+	local TargetDropdown = Target:CreateMultiDropdown({
+		Name = "Select Targets",
 		Icon = "crosshair",
-		Callback = function(selectedName)
-			if not selectedName or selectedName == "None" then
-				clearTargetESP()
+		Flag = "TargetMultiDropdownFlag",
+		Options = getPlayerNames(),
+		Default = {},
+		Placeholder = "None selected",
+		Tooltip = "Select 1 or more players can be more than 2, then press Execute",
+		Callback = function(list)
+			if type(list) == "table" then SelectedTargets = list
+			elseif type(list) == "string" then SelectedTargets = { list }
+			else SelectedTargets = {} end
+		end,
+	})
+
+	--// BUTTON EXECUTE: menjalankan ESP untuk semua target terpilih
+	Target:CreateButton({
+		Name = "Execute ESP Targets",
+		Icon = "play",
+		Tooltip = "Run ESP for all selected targets, Empty option = clear all ESP",
+		Callback = function()
+			local list = TargetDropdown:Get()
+			if type(list) == "table" then SelectedTargets = list end
+			if #SelectedTargets == 0 then
+				clearAllTargetESP()
+				Notify("Notification Alert", "No targets selected - ESP cleared", 5, "x-circle")
+				return
+			end
+			local applied = applyTargets(SelectedTargets)
+			if applied > 0 then
+				Notify("Notification Alert", "ESP active on " .. applied .. " target(s)", 5, "eye")
 			else
-				local target = Players:FindFirstChild(selectedName)
-				if target then setTarget(target) else clearTargetESP() end
+				Notify("Notification Alert", "Selected players not found. Refresh list.", 5, "x-circle")
 			end
 		end,
 	})
@@ -2227,12 +2382,15 @@ do
 		Icon = "refresh-cw",
 		Callback = function()
 			TargetDropdown:Refresh(getPlayerNames())
+			local list = TargetDropdown:Get()
+			if type(list) == "table" then SelectedTargets = list end
 			Notify("Notification Alert", "Refresh player name", 5, "refresh-cw")
 		end,
 	})
 
+	Window._extraCleanups = Window._extraCleanups or {}
 	table.insert(Window._extraCleanups, function()
-		clearTargetESP()
+		clearAllTargetESP()
 		if RemovingConnection then pcall(function() RemovingConnection:Disconnect() end) RemovingConnection = nil end
 	end)
 end
@@ -2332,7 +2490,34 @@ end
 --// ==========================================================
 --// FINAL
 --// ==========================================================
-task.wait(5)
+
+task.spawn(function()
+    task.wait(1)
+    if Library._destroyed then return end
+    local done = false
+    local conn
+    conn = LocalPlayer.CharacterAdded:Connect(function(c)
+        if done then return end
+        done = true
+        if conn then pcall(function() conn:Disconnect() end) end
+        local h = c:WaitForChild("Humanoid", 5)
+        if h then
+            task.wait(0.4)
+            Library:Notify("Character reset, speed normalized", 3, "Startup", "refresh-cw")
+        end
+    end)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local ok = false
+    if hum then ok = pcall(function() hum.Health = 0 end) end
+    if (not ok or not hum) and char then
+        pcall(function() char:BreakJoints() end)
+    end
+    task.delay(8, function()
+        if not done and conn then pcall(function() conn:Disconnect() end) end
+    end)
+end)
+
 Notify("Notification Alert", "Thank you for using this script", 5, "bell")
 task.wait(0.1)
 Notify("Notification Alert", "This script is still in beta stage so there are many bugs", 5, "megaphone")
