@@ -404,10 +404,22 @@ do
 end
 
 --// ---------- STEALER HEALTH / KILL AURA V2 (separate scope) ----------
+-- Stealer Health (StopSign) + TOOL EQUIP BLACKLIST
 do
 	local SUPPORTED_TOOLS = {"StopSign"}
 	local TOOL_LOOKUP = {}
 	for _, name in ipairs(SUPPORTED_TOOLS) do TOOL_LOOKUP[name:lower()] = true end
+
+	--// ===== BLACKLIST TOOLS (hanya ini yang di-unequip; Food/Other tetap bebas) =====
+	local TOOL_BLACKLIST_NAMES = {
+		"Pickaxe", "Axe", "PoliceBaton", "Shovel", "Pipe", "Knife", "Crowbar",
+		"Bat", "Musket", "StopSign", "AK-47", "SprayPaint", "Taser",
+		"Screwdriver", "Pliers", "Handsaw", "Hammer",
+	}
+	local TOOL_BLACKLIST = {}
+	for _, name in ipairs(TOOL_BLACKLIST_NAMES) do
+		TOOL_BLACKLIST[name:lower()] = true
+	end
 
 	local MAX_DISTANCE = 14.4
 	local BASE_CD = 0.29
@@ -419,6 +431,81 @@ do
 	local lastAttackTime = 0
 	local attackCount = 0
 	local killCount = 0
+
+	--// ===== EQUIP GUARD SYSTEM =====
+	local guardConnections = {}
+	local charChildConn = nil
+	local lastWarnTime = 0
+	local WARN_COOLDOWN = 2 --// anti-spam notify (detik)
+
+	local function warnEquip()
+		local now = tick()
+		if now - lastWarnTime < WARN_COOLDOWN then return end
+		lastWarnTime = now
+		Notify("Stealer Health", "Stealer Health: Equip Tools is prohibited because it will cause a kick from the server", 6, "x")
+	end
+
+	local function forceUnequip(tool)
+		if not tool or not tool:IsA("Tool") then return end
+		if not TOOL_BLACKLIST[tool.Name:lower()] then return end
+		local char = LocalPlayer.Character
+		if not char or tool.Parent ~= char then return end
+		local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+		if not backpack then return end
+		pcall(function() tool.Parent = backpack end)
+		warnEquip()
+	end
+
+	local function sweepEquipped()
+		local char = LocalPlayer.Character
+		if not char then return end
+		for _, child in ipairs(char:GetChildren()) do
+			if child:IsA("Tool") and TOOL_BLACKLIST[child.Name:lower()] then
+				forceUnequip(child)
+			end
+		end
+	end
+
+	local function stopGuard()
+		if charChildConn then
+			pcall(function() charChildConn:Disconnect() end)
+			charChildConn = nil
+		end
+		for _, c in ipairs(guardConnections) do
+			pcall(function() c:Disconnect() end)
+		end
+		guardConnections = {}
+	end
+
+	local function hookCharacter(char)
+		if charChildConn then
+			pcall(function() charChildConn:Disconnect() end)
+			charChildConn = nil
+		end
+		if not char then return end
+		charChildConn = char.ChildAdded:Connect(function(child)
+			if not _G.UniversalAura then return end
+			if child:IsA("Tool") and TOOL_BLACKLIST[child.Name:lower()] then
+				task.defer(function()
+					if _G.UniversalAura then
+						forceUnequip(child)
+					end
+				end)
+			end
+		end)
+	end
+
+	local function startGuard()
+		stopGuard()
+		hookCharacter(LocalPlayer.Character)
+		local ca = LocalPlayer.CharacterAdded:Connect(function(char)
+			task.wait(0.1)
+			hookCharacter(char)
+			if _G.UniversalAura then sweepEquipped() end
+		end)
+		table.insert(guardConnections, ca)
+		sweepEquipped() --// langsung unequip tool yang sedang dipegang saat toggle ON
+	end
 
 	local function findAnyWeapon(character)
 		if not character then return nil end
@@ -444,8 +531,13 @@ do
 	task.spawn(function()
 		while true do
 			task.wait(ATTACK_SPEED + math.random(RANDOM_DELAY[1] * 100, RANDOM_DELAY[2] * 100) / 100)
-			if Library._destroyed then return end
+			if Library._destroyed then
+				stopGuard()
+				return
+			end
 			if not _G.UniversalAura then continue end
+
+			sweepEquipped() --// jaga-jaga kalau ada tool lolos dari ChildAdded
 
 			local MyChar = LocalPlayer.Character
 			local MyWeapon = findAnyWeapon(MyChar)
@@ -516,6 +608,11 @@ do
 		Tooltip = "Need StopSign for Stealer Health to works",
 		Callback = function(Value)
 			_G.UniversalAura = Value
+			if Value then
+				startGuard()
+			else
+				stopGuard()
+			end
 			Notify("Information alert", Value and "Stealer Health V2: ON" or "Stealer Health V2: OFF", 6, Value and "heart" or "x")
 		end,
 	})
