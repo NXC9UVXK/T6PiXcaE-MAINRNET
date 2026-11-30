@@ -42,6 +42,15 @@ local function Notify(title, content, duration, image)
 	Library:Notify({Title = title, Content = content, Duration = duration or 5, Image = image or "info"})
 end
 
+-- // [1b] DEFAULT THEME = BLOOD MOON
+pcall(function() Library:SetTheme("Inferno") end)
+pcall(function()
+    local tp = Library._elements and Library._elements["RoNet_ThemePreset"]
+    if tp and tp.Object and tp.Object.Set then tp.Object:Set("Inferno") end
+    local rb = Library._elements and Library._elements["RoNet_Rainbow"]
+    if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
+end)
+
 Notify("Maintenance", "Download Assets, Please Wait......", 10, "download")
 
 --// Bypass Anti-cheat (boot)
