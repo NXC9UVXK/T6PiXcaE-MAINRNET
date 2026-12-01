@@ -2406,7 +2406,7 @@ local tAutoEquipGun = Main:CreateToggle({
 Main:CreateToggle({Name = "Wall Check", Icon = "shield", Flag = "MVSD_WallCheck", Default = true,
     Tooltip = "Only shoot enemies you can actually see",
     Callback = function(v) S.WallCheck = v end})
-Main:CreateSlider({Name = "Auto Shoot Cooldown", Icon = "timer", Min = 0.01, Max = 6, Default = 2.50, Step = 0.05, Flag = "MVSD_AutoShootCooldown",
+Main:CreateSlider({Name = "Auto Shoot Cooldown", Icon = "timer", Min = 0.01, Max = 6, Default = 0.1, Step = 0.05, Flag = "MVSD_AutoShootCooldown",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.AutoShootCooldown = v end})
 
 Main:CreateSection("Silent Aim (Manual)")
