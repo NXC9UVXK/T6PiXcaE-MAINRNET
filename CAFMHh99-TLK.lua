@@ -473,7 +473,7 @@ do
 		if now - lastWarnTime < WARN_COOLDOWN then return end
 		lastWarnTime = now
 		if success then
-			Notify("Stealer Health", ("Protection: %s removed, equip tool causes kick from server!"):format(toolName or "Tool"), 6, "x")
+			Notify("Stealer Health", ("Protection: %s removed, equip tool causes can get kick from server!"):format(toolName or "Tool"), 6, "x")
 		else
 			Notify("Stealer Health", ("Unequip %s failed! Manually release now!"):format(toolName or "Tool"), 6, "x")
 		end
