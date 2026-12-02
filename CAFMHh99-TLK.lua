@@ -452,7 +452,7 @@ do
 		Enum.KeyCode.Zero,
 	}
 
-	_G.UniversalAura = false
+	_G.UniversalAura2 = false
 	local lastAttackTime = 0
 	local attackCount = 0
 	local killCount = 0
@@ -592,7 +592,7 @@ do
 			if not _G.UniversalAura then return end
 			if child:IsA("Tool") and TOOL_BLACKLIST[child.Name:lower()] then
 				task.defer(function()
-					if _G.UniversalAura then
+					if _G.UniversalAura2 then
 						forceUnequip(child)
 					end
 				end)
@@ -640,7 +640,7 @@ do
 				stopGuard()
 				return
 			end
-			if not _G.UniversalAura then continue end
+			if not _G.UniversalAura2 then continue end
 
 			sweepEquipped() --// jaga-jaga kalau ada tool lolos dari ChildAdded
 
@@ -712,7 +712,7 @@ do
 		Icon = "heart",
 		Tooltip = "Need StopSign for Stealer Health to works",
 		Callback = function(Value)
-			_G.UniversalAura = Value
+			_G.UniversalAura2 = Value
 			if Value then
 				startGuard()
 			else
