@@ -41,8 +41,21 @@ local Window = Library:CreateWindow({
         { Text = "RNET-A13", Icon = "sparkles", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
         { Text = "NEW PATCH", Icon = "sparkles", Color = Color3.fromRGB(7, 255, 0), TextColor = Color3.new(0, 0, 0) },
     },
+    QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
+    ConfirmTitle = "Ro-Netrium", ConfirmSubtitle = "Close Ro-Netrium? Unsaved changes will be lost",
 })
 if not Window then return end
+
+-- // [1b] DEFAULT THEME = AURORA
+pcall(function() Library:SetTheme("Matrix") end)
+pcall(function()
+    local tp = Library._elements and Library._elements["RoNet_ThemePreset"]
+    if tp and tp.Object and tp.Object.Set then tp.Object:Set("Matrix") end
+    local rb = Library._elements and Library._elements["RoNet_Rainbow"]
+    if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
+end)
+
+Library:Notify("Ro-Netrium Successfully Loaded!", 5, "Ro-Netrium", "info")
 
 --// ==========================================================
 --// SAFE HELPERS
