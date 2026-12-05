@@ -47,10 +47,10 @@ local Window = Library:CreateWindow({
 if not Window then return end
 
 -- // [1b] DEFAULT THEME = AURORA
-pcall(function() Library:SetTheme("Aurora") end)
+pcall(function() Library:SetTheme("Obsidian Gold") end)
 pcall(function()
     local tp = Library._elements and Library._elements["RoNet_ThemePreset"]
-    if tp and tp.Object and tp.Object.Set then tp.Object:Set("Aurora") end
+    if tp and tp.Object and tp.Object.Set then tp.Object:Set("Obsidian Gold") end
     local rb = Library._elements and Library._elements["RoNet_Rainbow"]
     if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
 end)
