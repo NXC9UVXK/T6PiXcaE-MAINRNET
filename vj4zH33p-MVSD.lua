@@ -37,7 +37,7 @@ local Window = Library:CreateWindow({
     Title = "Ro-Netrium", Subtitle = "Created By Zaycapcay & Exterminate0",
     Tags = {
         { Text = "MVSD",     Icon = "gamepad-2", Color = Color3.fromRGB(255,204,0),  TextColor = Color3.new(0,0,0) },
-        { Text = "RNET-A14", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
+        { Text = "RNET-A15", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
         { Text = "NEW PATCH", Icon = "shield",    Color = Color3.fromRGB(46,230,110), TextColor = Color3.new(0,0,0) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
@@ -54,7 +54,7 @@ pcall(function()
     if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
 end)
 
-Library:Notify("Ro-Netrium V9 Successfully Loaded!", 5, "Ro-Netrium", "info")
+Library:Notify("Ro-Netrium V13 Successfully Loaded!", 5, "Ro-Netrium", "info")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1948,17 +1948,6 @@ local function forceRefreshPads()
     updatePadMonitor(true)
 end
 
--- ============================================================
--- ANTI-PLAYER STATE (CLEANED)
--- ============================================================
-local AP = {
-    Blacklist = {}, Whitelist = {},
-    AutoKill = false, Method = "Gun", KillInterval = 0.1, Hits = 5,
-    Kills = 0,
-    Syncing = false,
-    listDropdown = nil, whiteDropdown = nil, statusPara = nil,
-}
-
 -- ============ AUTO FARM LOOP 1v1 (2 ACCOUNTS) ============
 local farmToggles = {}
 local farmStatusPara = nil
@@ -2047,121 +2036,232 @@ local function buildFarmStatus()
 end
 
 -- ============================================================
--- ANTI-PLAYER SYSTEM (BLACKLIST ONLY)
+-- MODIFICATION SYSTEM (Gun + Ability Cooldowns, from Rivo Hub)
+-- Replaces the old Anti-Player system. Sliders live in the
+-- Modification tab (0.00 - 5.00, step 0.01).
 -- ============================================================
-local function apPlayerNames()
-    local t = {}
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LocalPlayer then t[#t + 1] = p.Name end
-    end
-    table.sort(t)
-    if #t == 0 then t = { "(no other players)" } end
-    return t
-end
+local MOD = {
+    GunCD = 0,
+    CD = { DashCooldown = 0, SprintCooldown = 0, ShroudCooldown = 0, SoulReapCombatDelay = 0 },
+    AbilityCfg = nil,
+}
 
-local function apCount(map)
-    local n = 0
-    for _ in pairs(map) do n += 1 end
-    return n
-end
+-- Original gun cooldowns survive re-execution (stored in getgenv)
+AimEnv.RN_ModGunOriginals = AimEnv.RN_ModGunOriginals or {}
+local MOD_GunOriginals = AimEnv.RN_ModGunOriginals
 
-local function apSyncDropdown(dd, map)
-    if not dd then return end
-    local names = apPlayerNames()
-    pcall(function() dd:Refresh(names) end)
-    local sel = {}
-    for _, n in ipairs(names) do
-        if map[n] then sel[#sel + 1] = n end
-    end
-    AP.Syncing = true
-    pcall(function() dd:Set(sel) end)
-    AP.Syncing = false
-end
-
-local function apRefreshLists()
-    apSyncDropdown(AP.listDropdown, AP.Blacklist)
-    apSyncDropdown(AP.whiteDropdown, AP.Whitelist)
-end
-
-local function apKillPlayer(plr, method, hits)
-    if not plr or plr == LocalPlayer then return false end
-    if AP.Whitelist[plr.Name] then return false end
-    local char = plr.Character
-    if not char or not char:IsDescendantOf(Workspace) then return false end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    local rt = char:FindFirstChild("HumanoidRootPart")
-    if not hum or not rt or hum.Health <= 0 or not rt.Parent then return false end
-    local pos = rt.Position
-    hits = math.max(1, hits or AP.Hits)
-
-    if method == "Gun" or method == "Both" then
-        if ShootGun then
-            pcall(equip, "gun")
-            RN_InternalFire = true
-            for _ = 1, hits do
-                pcall(function() ShootGun:FireServer(pos, pos, rt, pos) end)
+local function modLoadAbilityCfg()
+    if MOD.AbilityCfg then return true end
+    pcall(function()
+        local ab = ReplicatedStorage:FindFirstChild("Ability")
+        local cfg = ab and ab:FindFirstChild("AbilityConfig")
+        if cfg then
+            local ok, m = pcall(function() return require(cfg) end)
+            if ok and type(m) == "table" then
+                MOD.AbilityCfg = m
+                if not AimEnv.RN_ModAbilityOriginals then
+                    AimEnv.RN_ModAbilityOriginals = {
+                        DashCooldown = m.DashCooldown,
+                        SprintCooldown = m.SprintCooldown,
+                        ShroudCooldown = m.ShroudCooldown,
+                        SoulReapCombatDelay = m.SoulReapCombatDelay,
+                    }
+                end
             end
-            RN_InternalFire = false
         end
-    end
-    if method == "Knife" or method == "Both" then
-        pcall(equip, "knife")
-        local dir = Vector3.new(0, 0, -1)
-        if ThrowStart then
-            pcall(function() ThrowStart:FireServer(pos - dir * 2, dir) end)
-        end
-        for _ = 1, hits do
-            if Stab then pcall(function() Stab:FireServer(rt) end) end
-            if ThrowHit then pcall(function() ThrowHit:FireServer(rt, pos) end) end
-        end
-    end
-    AP.Kills += 1
-    return true
+    end)
+    return MOD.AbilityCfg ~= nil
+end
+modLoadAbilityCfg()
+
+local function modSetGunCD(v)
+    MOD.GunCD = tonumber(v) or 0
 end
 
-local function apKillBlacklistOnce()
+local function modSetAbility(field, v)
+    MOD.CD[field] = tonumber(v) or 0
+    if MOD.AbilityCfg then
+        pcall(function() MOD.AbilityCfg[field] = MOD.CD[field] end)
+    end
+end
+
+-- EXECUTE helpers (run the current slider value NOW, used by the
+-- Execute buttons in the Modification tab)
+local function modApplyGunCD()
     local n = 0
-    for name in pairs(AP.Blacklist) do
-        local plr = Players:FindFirstChild(name)
-        if plr and apKillPlayer(plr, AP.Method, AP.Hits) then n += 1 end
+    for _, cont in ipairs({ LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character }) do
+        if cont then
+            for _, t in ipairs(cont:GetChildren()) do
+                if t:IsA("Tool") and t:FindFirstChild("Fire") then
+                    if MOD_GunOriginals[t] == nil then
+                        MOD_GunOriginals[t] = t:GetAttribute("Cooldown")
+                    end
+                    pcall(function() t:SetAttribute("Cooldown", MOD.GunCD) end)
+                    n += 1
+                end
+            end
+        end
     end
     return n
 end
 
+local function modApplyAbility(field)
+    if not MOD.AbilityCfg then modLoadAbilityCfg() end
+    if not MOD.AbilityCfg then return false end
+    local ok = pcall(function() MOD.AbilityCfg[field] = MOD.CD[field] end)
+    return ok
+end
+
+local function modExecAbility(field, label)
+    if modApplyAbility(field) then
+        Library:Notify(string.format("%s Cooldown executed: %.2fs", label, MOD.CD[field] or 0), 3, "Modification", "zap")
+    else
+        Library:Notify("AbilityConfig not found (join a match first, then Execute again).", 3, "Modification", "x-circle")
+    end
+end
+
+local function modRestoreAll()
+    pcall(function()
+        if MOD.AbilityCfg and AimEnv.RN_ModAbilityOriginals then
+            for k, v in pairs(AimEnv.RN_ModAbilityOriginals) do
+                MOD.AbilityCfg[k] = v
+            end
+        end
+    end)
+    pcall(function()
+        for tool, orig in pairs(AimEnv.RN_ModGunOriginals or {}) do
+            if tool and tool.Parent then
+                tool:SetAttribute("Cooldown", orig)
+            end
+        end
+        AimEnv.RN_ModGunOriginals = {}
+    end)
+    MOD_GunOriginals = AimEnv.RN_ModGunOriginals
+end
+
+-- Enforce slider values every 0.2s (covers guns/abilities equipped later)
 task.spawn(function()
     while true do
-        task.wait(math.max(0.05, AP.KillInterval))
+        task.wait(0.2)
         if Library._destroyed then return end
-        if AP.AutoKill and not S.CrashAllEnabled then
-            apKillBlacklistOnce()
+        if not MOD.AbilityCfg then modLoadAbilityCfg() end
+        if MOD.AbilityCfg then
+            pcall(function()
+                for field, v in pairs(MOD.CD) do
+                    MOD.AbilityCfg[field] = v
+                end
+            end)
+        end
+        for _, cont in ipairs({ LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character }) do
+            if cont then
+                for _, t in ipairs(cont:GetChildren()) do
+                    if t:IsA("Tool") and t:FindFirstChild("Fire") then
+                        if MOD_GunOriginals[t] == nil then
+                            MOD_GunOriginals[t] = t:GetAttribute("Cooldown")
+                        end
+                        pcall(function() t:SetAttribute("Cooldown", MOD.GunCD) end)
+                    end
+                end
+            end
         end
     end
 end)
 
-local apRefreshToken = 0
-local function apQueueRefresh()
-    apRefreshToken += 1
-    local myToken = apRefreshToken
-    task.delay(0.6, function()
-        if Library._destroyed then return end
-        if myToken ~= apRefreshToken then return end
-        apRefreshLists()
-    end)
-end
-trackConn(Players.PlayerAdded:Connect(function(plr)
-    apQueueRefresh()
-end))
-trackConn(Players.PlayerRemoving:Connect(function() apQueueRefresh() end))
+-- ============================================================
+-- AUTO WALK TO DUEL PADS (from Rivo Hub Teleport tab)
+-- Walks (noclip, speed 35) to a duel pad that needs exactly
+-- 1 more player, then waits there until the duel starts.
+-- ============================================================
+local AW = { Enabled = false, Target = nil }
+local AW_RINGS = { DuelRing_1v1 = 1, DuelRing_2v2 = 2, DuelRing_3v3 = 3, DuelRing_4v4 = 4 }
+local awLastJump = 0
 
-local function buildAPStatus()
-    return string.format(
-        "Blacklist: %d   Whitelist: %d\nAuto Kill: %s\nMethod: %s   Hits: %d   Interval: %.2fs\nKill passes sent: %d",
-        apCount(AP.Blacklist), apCount(AP.Whitelist),
-        AP.AutoKill and "ON" or "OFF",
-        AP.Method, AP.Hits, AP.KillInterval,
-        AP.Kills
-    )
+local function awRestoreCharacter()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        pcall(function() hum.WalkSpeed = (M.WalkSpeedActive and M.WalkSpeedValue or 16) end)
+    end
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then pcall(function() p.CanCollide = true end) end
+    end
 end
+
+local function awWalkTo(padModel)
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not hum or not root or not padModel or not padModel.PrimaryPart then return end
+    if (root.Position - padModel.PrimaryPart.Position).Magnitude <= 6 then
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = true end
+        end
+        return
+    end
+    hum.WalkSpeed = 35
+    hum:MoveTo(padModel.PrimaryPart.Position)
+    if os.clock() - awLastJump >= 2 then
+        hum.Jump = true
+        awLastJump = os.clock()
+    end
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then p.CanCollide = false end
+    end
+end
+
+local function awSetEnabled(on)
+    AW.Enabled = on and true or false
+    if not AW.Enabled then
+        AW.Target = nil
+        awRestoreCharacter()
+    end
+end
+
+task.spawn(function()
+    while true do
+        task.wait(0.2)
+        if Library._destroyed then return end
+        if AW.Enabled then
+            if LocalPlayer:GetAttribute("Match") ~= nil then
+                AW.Target = nil
+            else
+                local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                local lobby = Workspace:FindFirstChild("Lobby")
+                local rings = lobby and lobby:FindFirstChild("DuelRingsGroup")
+                if not AW.Target and rings and root then
+                    for ringName, cap in pairs(AW_RINGS) do
+                        local ring = rings:FindFirstChild(ringName)
+                        if ring then
+                            local total, pads = 0, {}
+                            for _, m in ipairs(ring:GetChildren()) do
+                                if m:IsA("Model") and m.Name == "DuelPad" then
+                                    local cc = m:GetAttribute("CharacterCount") or 0
+                                    total += cc
+                                    pads[#pads + 1] = { model = m, count = cc }
+                                end
+                            end
+                            if total == cap * 2 - 1 then
+                                for _, e in ipairs(pads) do
+                                    if e.count < cap then
+                                        awWalkTo(e.model)
+                                        if e.model.PrimaryPart and (root.Position - e.model.PrimaryPart.Position).Magnitude <= 6 then
+                                            AW.Target = e.model
+                                        end
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                elseif AW.Target then
+                    awWalkTo(AW.Target)
+                end
+            end
+        end
+    end
+end)
 
 -- Build the panel + start live loops
 buildPadMonitor()
@@ -2199,7 +2299,6 @@ task.spawn(function()
         task.wait(1)
         if Library._destroyed then return end
         if farmStatusPara then pcall(function() farmStatusPara:Set({ Title = "Farm Status", Content = buildFarmStatus() }) end) end
-        if AP.statusPara then pcall(function() AP.statusPara:Set({ Title = "Anti-Player Status", Content = buildAPStatus() }) end) end
     end
 end)
 
@@ -2215,6 +2314,817 @@ function Window:ResetPadMonitorPosition()
     end
 end
 
+-- ============================================================
+-- SERVER PANEL (moved from S7X Combat - SERVERS tab only)
+-- Its own floating frame (same style as Pad Monitor / Quick Bar 1):
+--   - SERVER ID
+--   - REJOIN / SERVER HOP / LOWEST PING / REFRESH LIST
+--   - FRIENDS IN THIS GAME (live)
+--   - ACTIVE PUBLIC SERVERS (filter + JOIN, paste JobId + Enter)
+-- ============================================================
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+
+local SP_W        = 380   -- V13: widened so the JOIN button + full ping text fit
+local SP_HEADER_H = 30
+local SP_MAX_BODY = 360
+local SP_CYAN     = Color3.fromRGB(0, 245, 195)
+local SP_GREEN    = Color3.fromRGB(46, 230, 110)
+
+local SP = {
+    frame = nil, header = nil, chevron = nil, stroke = nil, icon = nil,
+    scroll = nil, body = nil, bodyList = nil,
+    jobIdLbl = nil, btnRefresh = nil,
+    friendsLbl = nil, friendsHolder = nil,
+    serversLbl = nil, filterBox = nil, listHolder = nil,
+    open = true, visible = true, ownGui = nil,
+    list = {}, loading = false, friendsBusy = false,
+}
+
+local function spCorner(p, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 6)
+    c.Parent = p
+    return c
+end
+
+local function spParent()
+    if Window and Window._gui then return Window._gui end
+    local g = Instance.new("ScreenGui")
+    g.Name = "RN_ServerPanelGui"
+    g.ResetOnSpawn = false
+    g.DisplayOrder = 997
+    g.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    g.IgnoreGuiInset = true
+    pcall(function() g.Parent = game:GetService("CoreGui") end)
+    if not g.Parent then pcall(function() g.Parent = LocalPlayer:WaitForChild("PlayerGui") end) end
+    SP.ownGui = g
+    return g
+end
+
+local function spAccent()
+    return (Window and Window.accent) or Library.Accent or Color3.fromRGB(120, 90, 255)
+end
+
+local function spIcon(parent, name, size, pos, color)
+    local im = Instance.new("ImageLabel")
+    im.Name = "SP_Icon"
+    im.Size = size or UDim2.new(0, 14, 0, 14)
+    im.Position = pos or UDim2.new(0, 10, 0.5, -7)
+    im.BackgroundTransparency = 1
+    local asset = Library.Lucide and (Library.Lucide[name] or Library.Lucide["info"])
+    local rect = Library.LucideRect and Library.LucideRect[name]
+    if asset then
+        im.Image = asset
+        if rect then
+            im.ImageRectOffset = rect.ImageRectOffset or Vector2.zero
+            im.ImageRectSize = rect.ImageRectSize or Vector2.zero
+        end
+    end
+    im.ImageColor3 = color or PM_SUB
+    im.ZIndex = 72
+    im.Parent = parent
+    return im
+end
+
+-- // HTTP fetch (S7X: executor request chain + game:HttpGet fallback, roblox.com + roproxy.com)
+local spRequest = (typeof(syn) == "table" and syn.request)
+    or (typeof(http) == "table" and http.request)
+    or (typeof(fluxus) == "table" and fluxus.request)
+    or (typeof(http_request) == "function" and http_request)
+    or (typeof(request) == "function" and request)
+
+local function spHttpJson(url)
+    if type(spRequest) == "function" then
+        local ok, res = pcall(function() return spRequest({ Url = url, Method = "GET" }) end)
+        if ok and type(res) == "table" and (res.Body or res.body) then
+            local ok2, data = pcall(function() return HttpService:JSONDecode(res.Body or res.body) end)
+            if ok2 and type(data) == "table" and type(data.data) == "table" then
+                return data
+            end
+        end
+    end
+    local ok3, body = pcall(function() return game:HttpGet(url) end)
+    if ok3 and type(body) == "string" and #body > 10 then
+        local ok4, data2 = pcall(function() return HttpService:JSONDecode(body) end)
+        if ok4 and type(data2) == "table" and type(data2.data) == "table" then
+            return data2
+        end
+    end
+    return nil
+end
+
+-- // Build the server list (S7X method: current server first, then public servers, sorted)
+local function spFetchServers()
+    local list, seen = {}, {}
+    local jobId = tostring(game.JobId)
+    local myPing = 50
+    pcall(function() myPing = math.round(LocalPlayer:GetNetworkPing() * 1000) end)
+    if myPing <= 0 then myPing = 50 end
+    if jobId ~= "" then
+        list[#list + 1] = { id = jobId, playing = #Players:GetPlayers(), maxPlayers = Players.MaxPlayers, ping = myPing, isCurrent = true }
+        seen[jobId] = true
+    end
+    local placeId = game.PlaceId
+    for _, url in ipairs({
+        string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=2&excludeFullGames=false&limit=100", placeId),
+        string.format("https://games.roproxy.com/v1/games/%d/servers/Public?sortOrder=2&excludeFullGames=false&limit=100", placeId),
+    }) do
+        local data = spHttpJson(url)
+        if data and type(data.data) == "table" and #data.data > 0 then
+            for _, s in ipairs(data.data) do
+                if type(s) == "table" and s.id then
+                    local id = tostring(s.id)
+                    local playing = tonumber(s.playing) or 0
+                    if playing > 0 and not seen[id] then
+                        seen[id] = true
+                        list[#list + 1] = {
+                            id = id,
+                            playing = playing,
+                            maxPlayers = tonumber(s.maxPlayers) or Players.MaxPlayers,
+                            ping = math.round(tonumber(s.ping) or myPing),
+                            isCurrent = false,
+                        }
+                    end
+                end
+            end
+            break
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.isCurrent ~= b.isCurrent then return a.isCurrent == true end
+        if a.playing ~= b.playing then return a.playing > b.playing end
+        return a.ping < b.ping
+    end)
+    SP.list = list
+    return list
+end
+
+-- // FRIENDS IN THIS GAME (live)
+local function spRenderFriends(friends)
+    if not SP.friendsHolder or not SP.friendsHolder.Parent then return end
+    for _, ch in ipairs(SP.friendsHolder:GetChildren()) do
+        if ch:IsA("Frame") or ch:IsA("TextLabel") then ch:Destroy() end
+    end
+    if #friends == 0 then
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, 0, 0, 14)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = "No friends in this server."
+        lbl.TextColor3 = PM_SUB
+        lbl.TextSize = 9
+        lbl.Font = Enum.Font.Gotham
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.LayoutOrder = 1
+        lbl.ZIndex = 73
+        lbl.Parent = SP.friendsHolder
+    else
+        for i, plr in ipairs(friends) do
+            local row = Instance.new("Frame")
+            row.Size = UDim2.new(1, 0, 0, 24)
+            row.BackgroundColor3 = PM_BG
+            row.BackgroundTransparency = 0.35
+            row.BorderSizePixel = 0
+            row.LayoutOrder = i
+            row.ZIndex = 73
+            row.Parent = SP.friendsHolder
+            spCorner(row, 5)
+
+            local av = Instance.new("ImageLabel")
+            av.Size = UDim2.new(0, 18, 0, 18)
+            av.Position = UDim2.new(0, 5, 0.5, -9)
+            av.BackgroundTransparency = 1
+            av.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(plr.UserId) .. "&w=48&h=48"
+            av.ZIndex = 74
+            av.Parent = row
+            spCorner(av, 99)
+
+            local nm = Instance.new("TextLabel")
+            nm.Size = UDim2.new(1, -34, 1, 0)
+            nm.Position = UDim2.new(0, 30, 0, 0)
+            nm.BackgroundTransparency = 1
+            nm.Text = string.format("@%s  -  %s", plr.Name, plr.DisplayName)
+            nm.TextColor3 = PM_TEXT
+            nm.TextSize = 9
+            nm.Font = Enum.Font.GothamBold
+            nm.TextXAlignment = Enum.TextXAlignment.Left
+            nm.TextTruncate = Enum.TextTruncate.AtEnd
+            nm.ZIndex = 74
+            nm.Parent = row
+        end
+    end
+    if SP.friendsLbl then
+        SP.friendsLbl.Text = string.format("FRIENDS IN THIS GAME (%d)", #friends)
+    end
+end
+
+local function spRefreshFriends()
+    if SP.friendsBusy then return end
+    SP.friendsBusy = true
+    task.spawn(function()
+        local friends = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                local ok, isF = pcall(function() return LocalPlayer:IsFriendsWith(plr.UserId) end)
+                if ok and isF and plr.Parent then friends[#friends + 1] = plr end
+            end
+        end
+        if not Library._destroyed then
+            pcall(spRenderFriends, friends)
+        end
+        SP.friendsBusy = false
+    end)
+end
+
+-- // ACTIVE PUBLIC SERVERS rows (S7X list: ID + players + ping + JOIN)
+local function spRenderServers(filterText)
+    if not SP.listHolder or not SP.listHolder.Parent then return end
+    for _, ch in ipairs(SP.listHolder:GetChildren()) do
+        if ch:IsA("Frame") or ch:IsA("TextLabel") then ch:Destroy() end
+    end
+    SP.joinBtns = {}
+    local q = string.lower(tostring(filterText or "")):gsub("^%s+", ""):gsub("%s+$", "")
+    local count = 0
+    local jobId = tostring(game.JobId)
+    for index, sv in ipairs(SP.list) do
+        if q == "" or string.find(string.lower(sv.id), q, 1, true) then
+            count += 1
+            local here = sv.id == jobId
+            local ping = tonumber(sv.ping) or 50
+            local row = Instance.new("Frame")
+            row.Size = UDim2.new(1, 0, 0, 46)
+            row.BackgroundColor3 = PM_BG
+            row.BackgroundTransparency = 0.25
+            row.BorderSizePixel = 0
+            row.LayoutOrder = index
+            row.ZIndex = 73
+            row.Parent = SP.listHolder
+            spCorner(row, 7)
+
+            local rst = Instance.new("UIStroke")
+            rst.Color = here and SP_CYAN or PM_BORDER
+            rst.Thickness = 1
+            rst.Transparency = here and 0.1 or 0.35
+            rst.Parent = row
+
+            local idL = Instance.new("TextLabel")
+            idL.Size = UDim2.new(1, -90, 0, 15)
+            idL.Position = UDim2.new(0, 8, 0, 6)
+            idL.BackgroundTransparency = 1
+            idL.Text = "ID: " .. tostring(sv.id)
+            idL.TextColor3 = here and SP_CYAN or PM_TEXT
+            idL.TextSize = 8
+            idL.Font = Enum.Font.Code
+            idL.TextXAlignment = Enum.TextXAlignment.Left
+            idL.TextTruncate = Enum.TextTruncate.AtEnd
+            idL.ZIndex = 74
+            idL.Parent = row
+
+            local pingHex = (ping <= 95 and "#00f5c3") or (ping <= 170 and "#ffd147") or "#ff4f6d"
+            local stat = Instance.new("TextLabel")
+            stat.Size = UDim2.new(1, -90, 0, 15)
+            stat.Position = UDim2.new(0, 8, 0, 24)
+            stat.BackgroundTransparency = 1
+            stat.RichText = true
+            stat.Text = string.format(
+                "PLAYERS: <font color='#00f5c3'><b>%d/%d</b></font>   -   PING: <font color='%s'><b>%dms</b></font>",
+                sv.playing, sv.maxPlayers, pingHex, ping
+            )
+            stat.TextColor3 = PM_SUB
+            stat.TextSize = 9
+            stat.Font = Enum.Font.GothamBold
+            stat.TextXAlignment = Enum.TextXAlignment.Left
+            stat.TextTruncate = Enum.TextTruncate.AtEnd
+            stat.ZIndex = 74
+            stat.Parent = row
+
+            local joinB = Instance.new("TextButton")
+            joinB.Size = UDim2.new(0, 72, 0, 22)
+            joinB.Position = UDim2.new(1, -80, 0.5, -11)
+            joinB.BackgroundColor3 = here and Color3.fromRGB(22, 42, 38) or spAccent()
+            joinB.BorderSizePixel = 0
+            joinB.Font = Enum.Font.GothamBold
+            joinB.Text = here and "HERE" or "JOIN"
+            joinB.TextColor3 = here and SP_CYAN or PM_TEXT
+            joinB.TextSize = 8
+            joinB.AutoButtonColor = false
+            joinB.ZIndex = 74
+            joinB.Parent = row
+            spCorner(joinB, 5)
+
+            local idJoin = tostring(sv.id)
+            joinB.MouseButton1Click:Connect(function()
+                if here then
+                    Library:Notify("You are already in this server.", 2, "Server Panel", "info")
+                    return
+                end
+                pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, idJoin, LocalPlayer) end)
+            end)
+            if not here then
+                SP.joinBtns[#SP.joinBtns + 1] = joinB
+            end
+        end
+    end
+    if count == 0 then
+        local empty = Instance.new("TextLabel")
+        empty.Size = UDim2.new(1, 0, 0, 18)
+        empty.BackgroundTransparency = 1
+        empty.Text = "No servers found. Try REFRESH LIST."
+        empty.TextColor3 = PM_SUB
+        empty.TextSize = 9
+        empty.Font = Enum.Font.Gotham
+        empty.TextXAlignment = Enum.TextXAlignment.Left
+        empty.LayoutOrder = 9999
+        empty.ZIndex = 74
+        empty.Parent = SP.listHolder
+    end
+    if SP.serversLbl then
+        SP.serversLbl.Text = string.format("ACTIVE PUBLIC SERVERS (%d)", count)
+    end
+end
+
+-- // Refresh server list (S7X f37)
+local function spRefreshServers(notify)
+    if SP.loading then return end
+    SP.loading = true
+    if SP.btnRefresh and SP.btnRefresh.Parent then SP.btnRefresh.Text = "LOADING..." end
+    task.spawn(function()
+        pcall(spFetchServers)
+        pcall(spRenderServers, tostring(SP.filterBox and SP.filterBox.Text or ""))
+        if SP.btnRefresh and SP.btnRefresh.Parent then SP.btnRefresh.Text = "REFRESH LIST" end
+        SP.loading = false
+        if notify and not Library._destroyed then
+            Library:Notify(string.format("Loaded %d active server(s).", #SP.list), 3, "Server Panel", "server")
+        end
+    end)
+end
+
+-- // Actions (S7X REJOIN / SERVER HOP / LOWEST PING)
+local function spRejoin()
+    Library:Notify("Rejoining current server...", 3, "Server Panel", "refresh-cw")
+    pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, tostring(game.JobId), LocalPlayer) end)
+end
+
+local function spServerHop()
+    Library:Notify("Server hopping...", 3, "Server Panel", "globe")
+    task.spawn(function()
+        if #SP.list <= 1 then pcall(spFetchServers) end
+        for _, sv in ipairs(SP.list) do
+            if sv.id ~= tostring(game.JobId) and sv.playing < sv.maxPlayers then
+                pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, sv.id, LocalPlayer) end)
+                return
+            end
+        end
+        pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+    end)
+end
+
+local function spLowestPing()
+    Library:Notify("Finding lowest ping server...", 3, "Server Panel", "gauge")
+    task.spawn(function()
+        if #SP.list <= 1 then pcall(spFetchServers) end
+        local best
+        for _, sv in ipairs(SP.list) do
+            if sv.id ~= tostring(game.JobId) and sv.playing < sv.maxPlayers then
+                if not best or (tonumber(sv.ping) or 999) < (tonumber(best.ping) or 999) then best = sv end
+            end
+        end
+        if best then
+            pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer) end)
+        else
+            Library:Notify("No alternative servers available right now.", 3, "Server Panel", "x-circle")
+        end
+    end)
+end
+
+local function spResize(instant)
+    if not SP.frame or not SP.frame.Parent then return end
+    local h = SP_HEADER_H
+    if SP.open and SP.bodyList then
+        h = SP_HEADER_H + 2 + math.min(SP.bodyList.AbsoluteContentSize.Y + 10, SP_MAX_BODY)
+    end
+    local target = UDim2.new(0, SP_W, 0, h)
+    if instant then
+        SP.frame.Size = target
+    else
+        TweenService:Create(SP.frame, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = target }):Play()
+    end
+end
+
+local function spSetOpen(on, instant)
+    SP.open = on and true or false
+    if SP.scroll then
+        if SP.open then
+            SP.scroll.Visible = true
+        else
+            task.delay(0.24, function()
+                if SP.scroll and SP.scroll.Parent and not SP.open then
+                    SP.scroll.Visible = false
+                end
+            end)
+        end
+    end
+    if SP.chevron then
+        TweenService:Create(SP.chevron, TweenInfo.new(0.22), { Rotation = SP.open and 90 or -90 }):Play()
+    end
+    spResize(instant)
+end
+
+local function spSetVisible(v)
+    SP.visible = v and true or false
+    if SP.frame then SP.frame.Visible = SP.visible end
+end
+
+local function spCard(order, title, dotColor)
+    local card = Instance.new("Frame")
+    card.Name = "SP_Card"
+    card.Size = UDim2.new(1, 0, 0, 0)
+    card.AutomaticSize = Enum.AutomaticSize.Y
+    card.BackgroundColor3 = PM_ELEM
+    card.BackgroundTransparency = 0.35
+    card.BorderSizePixel = 0
+    card.LayoutOrder = order
+    card.ZIndex = 73
+    card.Parent = SP.body
+    spCorner(card, 8)
+
+    local cPad = Instance.new("UIPadding")
+    cPad.PaddingTop = UDim.new(0, 8)
+    cPad.PaddingBottom = UDim.new(0, 8)
+    cPad.PaddingLeft = UDim.new(0, 8)
+    cPad.PaddingRight = UDim.new(0, 8)
+    cPad.Parent = card
+
+    local cList = Instance.new("UIListLayout")
+    cList.SortOrder = Enum.SortOrder.LayoutOrder
+    cList.Padding = UDim.new(0, 5)
+    cList.Parent = card
+
+    local head = Instance.new("Frame")
+    head.Size = UDim2.new(1, 0, 0, 14)
+    head.BackgroundTransparency = 1
+    head.BorderSizePixel = 0
+    head.LayoutOrder = 0
+    head.ZIndex = 74
+    head.Parent = card
+
+    local dot = Instance.new("Frame")
+    dot.Size = UDim2.new(0, 6, 0, 6)
+    dot.Position = UDim2.new(0, 2, 0.5, -3)
+    dot.BackgroundColor3 = dotColor or spAccent()
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 75
+    dot.Parent = head
+    spCorner(dot, 99)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -14, 1, 0)
+    lbl.Position = UDim2.new(0, 14, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = title
+    lbl.TextColor3 = PM_SUB
+    lbl.TextSize = 9
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.ZIndex = 75
+    lbl.Parent = head
+
+    return card, lbl, dot
+end
+
+local function buildServerPanel()
+    local parent = spParent()
+    if not parent then return end
+
+    local frame = Instance.new("Frame")
+    frame.Name = "RN_ServerPanel"
+    frame.AnchorPoint = Vector2.new(0.5, 0)
+    frame.Position = UDim2.new(0.5, -264, 0, 92)
+    frame.Size = UDim2.new(0, SP_W, 0, SP_HEADER_H)
+    frame.BackgroundColor3 = PM_BG
+    frame.BackgroundTransparency = 0.1
+    frame.BorderSizePixel = 0
+    frame.ClipsDescendants = true
+    frame.ZIndex = 70
+    frame.Parent = parent
+    spCorner(frame, 9)
+    SP.frame = frame
+
+    local st = Instance.new("UIStroke")
+    st.Color = spAccent()
+    st.Thickness = 1.6
+    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    st.Parent = frame
+    SP.stroke = st
+
+    local header = Instance.new("TextButton")
+    header.Name = "Header"
+    header.Size = UDim2.new(1, 0, 0, SP_HEADER_H)
+    header.BackgroundTransparency = 1
+    header.Text = ""
+    header.AutoButtonColor = false
+    header.ZIndex = 71
+    header.Parent = frame
+    SP.header = header
+
+    SP.icon = spIcon(header, "server", UDim2.new(0, 14, 0, 14), UDim2.new(0, 10, 0.5, -7), spAccent())
+
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Size = UDim2.new(1, -60, 1, 0)
+    titleLbl.Position = UDim2.new(0, 30, 0, 0)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Text = "Server Panel"
+    titleLbl.TextColor3 = PM_TEXT
+    titleLbl.TextSize = 12
+    titleLbl.Font = Enum.Font.GothamBold
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.ZIndex = 72
+    titleLbl.Parent = header
+
+    local chev = Instance.new("TextLabel")
+    chev.Size = UDim2.new(0, 16, 0, 16)
+    chev.Position = UDim2.new(1, -24, 0.5, -8)
+    chev.BackgroundTransparency = 1
+    chev.Text = ">"
+    chev.TextColor3 = PM_SUB
+    chev.TextSize = 14
+    chev.Font = Enum.Font.GothamBold
+    chev.Rotation = 90
+    chev.ZIndex = 72
+    chev.Parent = header
+    SP.chevron = chev
+
+    -- Scroll body (S7X scrollingFrame6 equivalent, capped height)
+    local scroll = Instance.new("ScrollingFrame")
+    scroll.Name = "Scroll"
+    scroll.Size = UDim2.new(1, -10, 1, -SP_HEADER_H - 4)
+    scroll.Position = UDim2.new(0, 5, 0, SP_HEADER_H + 2)
+    scroll.BackgroundTransparency = 1
+    scroll.BorderSizePixel = 0
+    scroll.ScrollingDirection = Enum.ScrollingDirection.Y
+    scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+    scroll.ScrollBarThickness = 3
+    scroll.ScrollBarImageColor3 = PM_BORDER
+    scroll.ZIndex = 71
+    scroll.Parent = frame
+    SP.scroll = scroll
+
+    local body = Instance.new("Frame")
+    body.Name = "Body"
+    body.Size = UDim2.new(1, -6, 0, 0)
+    body.AutomaticSize = Enum.AutomaticSize.Y
+    body.BackgroundTransparency = 1
+    body.BorderSizePixel = 0
+    body.ZIndex = 72
+    body.Parent = scroll
+    SP.body = body
+
+    local bodyList = Instance.new("UIListLayout")
+    bodyList.SortOrder = Enum.SortOrder.LayoutOrder
+    bodyList.Padding = UDim.new(0, 6)
+    bodyList.Parent = body
+    SP.bodyList = bodyList
+
+    local bodyPad = Instance.new("UIPadding")
+    bodyPad.PaddingBottom = UDim.new(0, 4)
+    bodyPad.Parent = body
+
+    -- ===== CARD 1: CURRENT SERVER =====
+    local idCard = spCard(1, "CURRENT SERVER", SP_CYAN)
+
+    local jobRow = Instance.new("Frame")
+    jobRow.Size = UDim2.new(1, 0, 0, 20)
+    jobRow.BackgroundTransparency = 1
+    jobRow.LayoutOrder = 1
+    jobRow.ZIndex = 74
+    jobRow.Parent = idCard
+
+    local jobIdLbl = Instance.new("TextLabel")
+    jobIdLbl.Size = UDim2.new(1, -8, 1, 0)
+    jobIdLbl.BackgroundTransparency = 1
+    jobIdLbl.Text = "SERVER ID: " .. tostring(game.JobId ~= "" and game.JobId or "Private Instance")
+    jobIdLbl.TextColor3 = SP_CYAN
+    jobIdLbl.TextSize = 8
+    jobIdLbl.Font = Enum.Font.Code
+    jobIdLbl.TextXAlignment = Enum.TextXAlignment.Left
+    jobIdLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    jobIdLbl.ZIndex = 75
+    jobIdLbl.Parent = jobRow
+    SP.jobIdLbl = jobIdLbl
+
+    local grid = Instance.new("Frame")
+    grid.Size = UDim2.new(1, 0, 0, 52)
+    grid.BackgroundTransparency = 1
+    grid.LayoutOrder = 2
+    grid.ZIndex = 74
+    grid.Parent = idCard
+
+    local gl = Instance.new("UIGridLayout")
+    gl.CellSize = UDim2.new(0.5, -3, 0, 23)
+    gl.CellPadding = UDim2.new(0, 6, 0, 6)
+    gl.FillDirection = Enum.FillDirection.Horizontal
+    gl.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    gl.SortOrder = Enum.SortOrder.LayoutOrder
+    gl.Parent = grid
+
+    local function spBtn(text, accent)
+        local b = Instance.new("TextButton")
+        b.BackgroundColor3 = accent and spAccent() or PM_BG
+        b.BackgroundTransparency = 0.15
+        b.BorderSizePixel = 0
+        b.Font = Enum.Font.GothamBold
+        b.Text = text
+        b.TextColor3 = PM_TEXT
+        b.TextSize = 9
+        b.AutoButtonColor = false
+        b.ZIndex = 75
+        b.Parent = grid
+        spCorner(b, 6)
+        return b
+    end
+
+    local bRejoin = spBtn("REJOIN", false)
+    local bHop = spBtn("SERVER HOP", false)
+    local bPing = spBtn("LOWEST PING", false)
+    local bRefresh = spBtn("REFRESH LIST", true)
+    SP.btnRefresh = bRefresh
+
+    bRejoin.MouseButton1Click:Connect(spRejoin)
+    bHop.MouseButton1Click:Connect(spServerHop)
+    bPing.MouseButton1Click:Connect(spLowestPing)
+    bRefresh.MouseButton1Click:Connect(function() spRefreshServers(true) end)
+
+    -- ===== CARD 2: FRIENDS IN THIS GAME =====
+    local fCard, fLbl = spCard(2, "FRIENDS IN THIS GAME (0)", SP_GREEN)
+    SP.friendsLbl = fLbl
+
+    local fHolder = Instance.new("Frame")
+    fHolder.Size = UDim2.new(1, 0, 0, 0)
+    fHolder.AutomaticSize = Enum.AutomaticSize.Y
+    fHolder.BackgroundTransparency = 1
+    fHolder.LayoutOrder = 1
+    fHolder.ZIndex = 74
+    fHolder.Parent = fCard
+
+    local fl = Instance.new("UIListLayout")
+    fl.SortOrder = Enum.SortOrder.LayoutOrder
+    fl.Padding = UDim.new(0, 4)
+    fl.Parent = fHolder
+    SP.friendsHolder = fHolder
+
+    -- ===== CARD 3: ACTIVE PUBLIC SERVERS =====
+    local sCard, sLbl, sDot = spCard(3, "ACTIVE PUBLIC SERVERS (0)", nil)
+    SP.serversLbl = sLbl
+    SP.cardDot = sDot
+
+    local filter = Instance.new("TextBox")
+    filter.Size = UDim2.new(1, 0, 0, 26)
+    filter.BackgroundColor3 = PM_BG
+    filter.BackgroundTransparency = 0.15
+    filter.BorderSizePixel = 0
+    filter.Font = Enum.Font.Gotham
+    filter.PlaceholderText = "Filter by JobId or paste JobId + Enter to join..."
+    filter.PlaceholderColor3 = PM_SUB
+    filter.Text = ""
+    filter.TextColor3 = PM_TEXT
+    filter.TextSize = 9
+    filter.TextXAlignment = Enum.TextXAlignment.Left
+    filter.ClearTextOnFocus = false
+    filter.LayoutOrder = 1
+    filter.ZIndex = 74
+    filter.Parent = sCard
+    spCorner(filter, 6)
+
+    local fPad = Instance.new("UIPadding")
+    fPad.PaddingLeft = UDim.new(0, 8)
+    fPad.Parent = filter
+    SP.filterBox = filter
+
+    local lHolder = Instance.new("Frame")
+    lHolder.Size = UDim2.new(1, 0, 0, 0)
+    lHolder.AutomaticSize = Enum.AutomaticSize.Y
+    lHolder.BackgroundTransparency = 1
+    lHolder.LayoutOrder = 2
+    lHolder.ZIndex = 74
+    lHolder.Parent = sCard
+
+    local ll = Instance.new("UIListLayout")
+    ll.SortOrder = Enum.SortOrder.LayoutOrder
+    ll.Padding = UDim.new(0, 5)
+    ll.Parent = lHolder
+    SP.listHolder = lHolder
+
+    filter:GetPropertyChangedSignal("Text"):Connect(function()
+        spRenderServers(filter.Text)
+    end)
+
+    filter.FocusLost:Connect(function(enter)
+        if not enter then return end
+        local txt = tostring(filter.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if #txt >= 24 and string.find(txt, "-", 1, true) then
+            Library:Notify("Joining server: " .. txt, 3, "Server Panel", "log-in")
+            pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, txt, LocalPlayer) end)
+        end
+    end)
+
+    bodyList:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        if SP.open and frame.Parent then spResize(true) end
+    end)
+
+    pcall(function()
+        Window:onAccent(function(c)
+            if st and st.Parent then st.Color = c end
+            if SP.icon and SP.icon.Parent then SP.icon.ImageColor3 = c end
+            if bRefresh and bRefresh.Parent then bRefresh.BackgroundColor3 = c end
+            if SP.cardDot and SP.cardDot.Parent then SP.cardDot.BackgroundColor3 = c end
+            -- recolor JOIN buttons directly (no re-render: accent listeners
+            -- fire 10x/s in RGB Rainbow mode, rebuilding rows would lag)
+            for _, jb in ipairs(SP.joinBtns or {}) do
+                if jb.Parent then jb.BackgroundColor3 = c end
+            end
+        end)
+    end)
+
+    local drag, start, moved = false, nil, 0
+    local origX, origY = -264, 92
+    header.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            drag = true
+            moved = 0
+            start = inp.Position
+            origX = frame.Position.X.Offset
+            origY = frame.Position.Y.Offset
+        end
+    end)
+    trackConn(UserInputService.InputChanged:Connect(function(inp)
+        if drag and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+            local d = inp.Position - start
+            moved = math.max(moved, math.abs(d.X) + math.abs(d.Y))
+            frame.Position = UDim2.new(0.5, origX + d.X, 0, origY + d.Y)
+        end
+    end))
+    trackConn(UserInputService.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            if drag and moved > 6 then
+                Library._layout = Library._layout or {}
+                Library._layout.ServerPanel = {
+                    X = math.floor(frame.Position.X.Offset),
+                    Y = math.floor(frame.Position.Y.Offset),
+                }
+            end
+            drag = false
+        end
+    end))
+    header.MouseButton1Click:Connect(function()
+        if moved > 6 then return end
+        spSetOpen(not SP.open)
+    end)
+
+    task.defer(function()
+        local L = Library._layout
+        if L and L.ServerPanel and frame.Parent then
+            frame.Position = UDim2.new(0.5, L.ServerPanel.X or -264, 0, L.ServerPanel.Y or 92)
+        end
+    end)
+
+    spSetOpen(true, true)
+    spSetVisible(true)
+    task.defer(function() spResize(true) end)
+end
+
+-- Build the panel + start live loops (same pattern as Pad Monitor)
+buildServerPanel()
+
+-- S7X refreshes the list when the SERVERS tab is opened - do the same on load
+task.delay(1.5, function()
+    if Library._destroyed then return end
+    spRefreshServers(false)
+end)
+
+spRefreshFriends()
+trackConn(Players.PlayerAdded:Connect(function()
+    task.delay(0.8, function()
+        if not Library._destroyed then spRefreshFriends() end
+    end)
+end))
+trackConn(Players.PlayerRemoving:Connect(function()
+    task.delay(0.8, function()
+        if not Library._destroyed then spRefreshFriends() end
+    end)
+end))
+
+function Window:SetServerPanelVisible(v) spSetVisible(v) end
+function Window:ToggleServerPanel(force)
+    spSetVisible((force == nil) and not SP.visible or force)
+end
+function Window:ResetServerPanelPosition()
+    Library._layout = Library._layout or {}
+    Library._layout.ServerPanel = nil
+    if SP.frame and SP.frame.Parent then
+        SP.frame.Position = UDim2.new(0.5, -264, 0, 92)
+    end
+end
 -- // [9] SLIDER LOCK HELPER
 local function setSliderEnabled(flag, enabled, lockText)
     local el = Library._elements and Library._elements[flag]
@@ -2648,6 +3558,30 @@ Misc:CreateSlider({Name = "Anti Lag Limit", Icon = "gauge", Min = 5, Max = 9999,
     Format = function(v) return tostring(v) .. "/s" end,
     Callback = function(v) S.AntiLagLimit = v AL.MaxObjectsPerSecond = v end})
 
+-- // [10a] SERVER PANEL CONTROLS (from S7X Combat - SERVERS tab)
+Misc:CreateSection("Server Panel")
+local tServerPanel = Misc:CreateToggle({
+    Name = "Show Server Panel", Icon = "server", Flag = "RN_ServerPanelVis", Default = true,
+    Tooltip = "Show/hide the floating Server frame (Server ID, Rejoin, Server Hop, Lowest Ping, Friends, Server List)",
+    Callback = function(v)
+        spSetVisible(v)
+        Library:Notify(v and "Server Panel shown." or "Server Panel hidden.", 2, "Server Panel", v and "eye" or "eye-off")
+    end})
+Misc:CreateButton({Name = "Collapse / Expand Server Panel", Icon = "chevron-down",
+    Callback = function()
+        spSetOpen(not SP.open)
+    end})
+Misc:CreateButton({Name = "Reset Server Panel Position", Icon = "navigation",
+    Callback = function()
+        Window:ResetServerPanelPosition()
+        Library:Notify("Server Panel position reset.", 2, "Server Panel", "navigation")
+    end})
+Misc:CreateButton({Name = "Refresh Server List", Icon = "refresh-cw",
+    Tooltip = "Same action as the REFRESH LIST button inside the Server panel",
+    Callback = function()
+        spRefreshServers(true)
+    end})
+
 -- // [10b] AUTO FARM TAB
 local Duel = Window:CreateTab("Auto Farm", "swords")
 
@@ -2730,73 +3664,67 @@ Duel:CreateButton({Name = "Go To Empty Pad 3v3", Icon = "navigation",
     Callback = function() task.spawn(gotoPadSmart, "3v3") end})
 Duel:CreateButton({Name = "Go To Empty Pad 4v4", Icon = "navigation",
     Callback = function() task.spawn(gotoPadSmart, "4v4") end})
+Duel:CreateToggle({
+    Name = "Auto Walk to Duel Pads", Icon = "navigation", Flag = "MVSD_AutoWalkPads", Default = false,
+    Tooltip = "Automatically walks (noclip, speed 35) to a duel pad that needs 1 more player, then waits there. Re-queues automatically after every duel.",
+    Callback = function(v) awSetEnabled(v) end})
 Duel:CreateButton({Name = "Stop Walking", Icon = "x-circle",
     Callback = function() RN_Walk.cancel = true Library:Notify("Walk cancelled", 2, "Duel", "x-circle") end})
 
--- // [10c] ANTI-PLAYER TAB
-local Anti = Window:CreateTab("Anti-Player", "shield")
+-- // [10c] MODIFICATION TAB (gun + ability cooldown sliders, from Rivo Hub)
+local Mod = Window:CreateTab("Modification", "zap")
 
-Anti:CreateSection("Player Selection")
-AP.listDropdown = Anti:CreateMultiDropdown({
-    Name = "Blacklist Players", Icon = "user", Flag = "MVSD_AP_Blacklist",
-    Options = apPlayerNames(), Default = {}, Placeholder = "None selected",
-    Tooltip = "Pick the players you want removed. List auto-refreshes when someone joins or leaves.",
-    Callback = function(list)
-        if AP.Syncing then return end
-        AP.Blacklist = {}
-        if type(list) == "table" then
-            for _, n in ipairs(list) do AP.Blacklist[tostring(n)] = true end
-        end
-    end})
-AP.whiteDropdown = Anti:CreateMultiDropdown({
-    Name = "Whitelist (Partner Account)", Icon = "badge-check", Flag = "MVSD_AP_Whitelist",
-    Options = apPlayerNames(), Default = {}, Placeholder = "None selected",
-    Tooltip = "Your second farming account goes here. Whitelisted players are NEVER killed.",
-    Callback = function(list)
-        if AP.Syncing then return end
-        AP.Whitelist = {}
-        if type(list) == "table" then
-            for _, n in ipairs(list) do AP.Whitelist[tostring(n)] = true end
-        end
-    end})
-Anti:CreateButton({Name = "Refresh Player List", Icon = "refresh-cw",
-    Tooltip = "Re-scan every player currently in this server",
-    Callback = function()
-        apRefreshLists()
-        Library:Notify("Player list refreshed (" .. tostring(#Players:GetPlayers() - 1) .. " others).", 3, "Anti-Player", "refresh-cw")
-    end})
-
-Anti:CreateSection("Auto Kill Selected")
-local tAPKill = Anti:CreateToggle({
-    Name = "Auto Kill Selected Players", Icon = "crosshair", Flag = "MVSD_AP_AutoKill", Default = false,
-    Tooltip = "Continuously kills every blacklisted player, any distance, any team, even in lobby",
-    Callback = function(v)
-        AP.AutoKill = v
-        Library:Notify(v and "Anti-Player kill ON." or "Anti-Player kill OFF.", 3, "Anti-Player", v and "crosshair" or "shield")
-    end})
-Anti:CreateDropdown({
-    Name = "Kill Method", Icon = "list", Flag = "MVSD_AP_Method",
-    Options = { "Gun", "Knife", "Both" }, Default = "Gun",
-    Tooltip = "Gun is the most reliable at long range. Both = double pressure, more remote traffic.",
-    Callback = function(v) AP.Method = v end})
-Anti:CreateSlider({
-    Name = "Kill Interval", Icon = "timer", Flag = "MVSD_AP_Interval",
-    Min = 0.05, Max = 1, Default = 0.1, Step = 0.05,
+Mod:CreateSection("Gun")
+Mod:CreateSlider({
+    Name = "Gun Cooldown", Icon = "timer", Flag = "MVSD_Mod_GunCD",
+    Min = 0, Max = 5, Default = 0, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
-    Callback = function(v) AP.KillInterval = v end})
-Anti:CreateSlider({
-    Name = "Hits Per Tick", Icon = "layers", Flag = "MVSD_AP_Hits",
-    Min = 1, Max = 20, Default = 5, Step = 1,
-    Format = function(v) return tostring(v) .. "x" end,
-    Callback = function(v) AP.Hits = v end})
-Anti:CreateButton({Name = "Kill Selected Once", Icon = "target",
+    Tooltip = "Fire cooldown of your gun. 0.00 = no cooldown (Remove Gun Cooldown).",
+    Callback = function(v) modSetGunCD(v) end})
+Mod:CreateButton({Name = "Execute Gun Cooldown", Icon = "zap",
+    Tooltip = "Runs the Gun Cooldown slider value NOW on every gun you currently have.",
     Callback = function()
-        local n = apKillBlacklistOnce()
-        Library:Notify(n > 0 and ("Hit " .. n .. " blacklisted player(s).") or "No valid blacklisted target.", 3, "Anti-Player", n > 0 and "check-circle" or "x-circle")
+        local n = modApplyGunCD()
+        Library:Notify(string.format("Gun Cooldown executed: %.2fs (%d gun%s)", MOD.GunCD or 0, n, n == 1 and "" or "s"), 3, "Modification", "zap")
     end})
 
-Anti:CreateSection("Status")
-AP.statusPara = Anti:CreateParagraph({ Title = "Anti-Player Status", Content = buildAPStatus(), Icon = "activity" })
+Mod:CreateSection("Abilities Cooldown")
+Mod:CreateSlider({
+    Name = "Dash Cooldown", Icon = "timer", Flag = "MVSD_Mod_DashCD",
+    Min = 0, Max = 5, Default = 0, Step = 0.01,
+    Format = function(v) return string.format("%.2fs", v) end,
+    Tooltip = "Dash ability cooldown. 0.00 = no cooldown.",
+    Callback = function(v) modSetAbility("DashCooldown", v) end})
+Mod:CreateButton({Name = "Execute Dash Cooldown", Icon = "zap",
+    Tooltip = "Runs the Dash Cooldown slider value NOW.",
+    Callback = function() modExecAbility("DashCooldown", "Dash") end})
+Mod:CreateSlider({
+    Name = "Sprint Cooldown", Icon = "timer", Flag = "MVSD_Mod_SprintCD",
+    Min = 0, Max = 5, Default = 0, Step = 0.01,
+    Format = function(v) return string.format("%.2fs", v) end,
+    Tooltip = "Sprint ability cooldown. 0.00 = no cooldown.",
+    Callback = function(v) modSetAbility("SprintCooldown", v) end})
+Mod:CreateButton({Name = "Execute Sprint Cooldown", Icon = "zap",
+    Tooltip = "Runs the Sprint Cooldown slider value NOW.",
+    Callback = function() modExecAbility("SprintCooldown", "Sprint") end})
+Mod:CreateSlider({
+    Name = "Shroud Cooldown", Icon = "timer", Flag = "MVSD_Mod_ShroudCD",
+    Min = 0, Max = 5, Default = 0, Step = 0.01,
+    Format = function(v) return string.format("%.2fs", v) end,
+    Tooltip = "Shroud ability cooldown. 0.00 = no cooldown.",
+    Callback = function(v) modSetAbility("ShroudCooldown", v) end})
+Mod:CreateButton({Name = "Execute Shroud Cooldown", Icon = "zap",
+    Tooltip = "Runs the Shroud Cooldown slider value NOW.",
+    Callback = function() modExecAbility("ShroudCooldown", "Shroud") end})
+Mod:CreateSlider({
+    Name = "Soul Reaper Cooldown", Icon = "timer", Flag = "MVSD_Mod_SoulReapCD",
+    Min = 0, Max = 5, Default = 0, Step = 0.01,
+    Format = function(v) return string.format("%.2fs", v) end,
+    Tooltip = "Soul Reaper combat delay. 0.00 = no delay.",
+    Callback = function(v) modSetAbility("SoulReapCombatDelay", v) end})
+Mod:CreateButton({Name = "Execute Soul Reaper Cooldown", Icon = "zap",
+    Tooltip = "Runs the Soul Reaper Cooldown slider value NOW.",
+    Callback = function() modExecAbility("SoulReapCombatDelay", "Soul Reaper") end})
 
 -- // [10d] GUIDE TAB (V8 NEW)
 -- All info paragraphs organized neatly by section
@@ -2843,10 +3771,12 @@ Guide:CreateParagraph({Title = "Pad Monitor Panel", Icon = "grid",
     Content = "A floating panel that shows live pad occupancy for 1v1, 2v2, 3v3, 4v4 duels.\n\nColors:\n- GREEN = Empty pad\n- YELLOW = In use (partially filled)\n- RED = Full\n\nUse << PREV and NEXT >> buttons to switch between pages (1v1/2v2 on page 1, 3v3/4v4 on page 2).\nThe panel is draggable - click and drag the header to move it."})
 Guide:CreateParagraph({Title = "Auto Farm Loop 1v1 (2 Accounts)", Icon = "refresh-cw",
     Content = "Automatically teleports to a 1v1 pad and waits for an opponent.\n\nHow to farm with 2 accounts:\n- Account 1: Enable Section 1 Left (or Section 2 Left)\n- Account 2: Enable Section 1 Right (or Section 2 Right)\n- Both accounts will teleport to the same section and duel each other automatically\n\nThe loop pauses while you are in a duel and resumes when you return to lobby.\nSkip If Pad Occupied: waits if somebody else is on your pad.\nLoop Check Interval: how often to check if you need to teleport (lower = faster response)."})
+Guide:CreateParagraph({Title = "Auto Walk to Duel Pads", Icon = "navigation",
+    Content = "Automatically walks to a duel pad that needs exactly 1 more player.\n\nWalk style: noclip + speed 35, jumps when stuck.\nOnce you are on the pad it waits there. When the duel starts the walker pauses, and after the duel it queues again automatically.\n\nTurn the toggle OFF to stop early - collision and walk speed are restored."})
 
-Guide:CreateSection("Anti-Player")
-Guide:CreateParagraph({Title = "Blacklist & Whitelist", Icon = "shield",
-    Content = "Blacklist: select players you want to kill. Turn on Auto Kill Selected Players to continuously kill them.\nWhitelist: your second farming account goes here. Whitelisted players are NEVER killed by Anti-Player.\n\nKill Method:\n- Gun: most reliable at long range\n- Knife: close-range pressure\n- Both: double pressure, more remote traffic\n\nKill Interval: delay between kill passes.\nHits Per Tick: how many hits to send per pass.\n\nThe player list auto-refreshes when someone joins or leaves the server."})
+Guide:CreateSection("Modification")
+Guide:CreateParagraph({Title = "Gun & Abilities Cooldown", Icon = "zap",
+    Content = "Gun Cooldown: sets your gun fire cooldown. 0.00 = no cooldown (Remove Gun Cooldown).\n\nAbilities Cooldown: sets Dash, Sprint, Shroud and Soul Reaper cooldowns. 0.00 = no cooldown.\n\nAll sliders run from 0.00 to 5.00 in 0.01 steps.\nEXECUTE buttons: run the slider value NOW - the Gun button re-applies the cooldown to every gun you hold, the ability buttons write the value straight into AbilityConfig.\nChanges also cover guns / abilities you equip later.\nEverything is restored to normal when the script is destroyed."})
 
 Guide:CreateSection("Keybinds")
 Guide:CreateParagraph({Title = "Keybind Reference", Icon = "key",
@@ -2967,6 +3897,11 @@ Binds:CreateToggle({Name = "Show Pad Monitor", Icon = "grid", Flag = "RN_ShowPad
         pmSetVisible(v)
         if tPadMon then pcall(function() tPadMon:Set(v) end) end
     end})
+Binds:CreateToggle({Name = "Show Server Panel", Icon = "server", Flag = "RN_ShowServerPanel", Default = true,
+    Callback = function(v)
+        spSetVisible(v)
+        if tServerPanel then pcall(function() tServerPanel:Set(v) end) end
+    end})
 
 setKeybindList(not IS_MOBILE)
 setQuickBar(not IS_MOBILE)
@@ -2976,7 +3911,6 @@ pmSetVisible(true)
 task.defer(applyGates)
 task.defer(function()
     forceRefreshPads()
-    apRefreshLists()
 end)
 
 -- // [12] CLEANUP ON DESTROY
@@ -2990,12 +3924,15 @@ if Window._extraCleanups then
         S.LagEnabled = false
         ESP.Enabled = false
         AutoEquipGun.Enabled = false
-        AP.AutoKill = false
+        awSetEnabled(false)
+        modRestoreAll()
         espClearAll()
         clearTracers()
         pcall(function() if ESP_FOLDER and ESP_FOLDER.Parent then ESP_FOLDER:Destroy() end end)
         pcall(function() if PadMon.frame and PadMon.frame.Parent then PadMon.frame:Destroy() end end)
         pcall(function() if PadMon.ownGui and PadMon.ownGui.Parent then PadMon.ownGui:Destroy() end end)
+        pcall(function() if SP.frame and SP.frame.Parent then SP.frame:Destroy() end end)
+        pcall(function() if SP.ownGui and SP.ownGui.Parent then SP.ownGui:Destroy() end end)
         pcall(function()
             if AimEnv.RN_SilentHooked then
                 local mt = getrawmetatable(game)
@@ -3035,3 +3972,5 @@ task.spawn(function()
 end)
 
 Library:Notify("Thank you for using this script!", 6, "Ro-Netrium", "flame")
+
+task.wait(3)
