@@ -2,7 +2,6 @@
     ============================================================
     RO-NETRIUM: Murderer Vs Sheriff Duels
     Powered by: Zaycapcay & Exterminate0
-    V10: Silent Aim separated into the Mini-Version script
     ============================================================
 ]]
 
@@ -38,7 +37,7 @@ local Window = Library:CreateWindow({
     Title = "Ro-Netrium", Subtitle = "Created By Zaycapcay & Exterminate0",
     Tags = {
         { Text = "MVSD",     Icon = "gamepad-2", Color = Color3.fromRGB(255,204,0),  TextColor = Color3.new(0,0,0) },
-        { Text = "RNET-A15", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
+        { Text = "RNET-A14", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
         { Text = "NEW PATCH", Icon = "shield",    Color = Color3.fromRGB(46,230,110), TextColor = Color3.new(0,0,0) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
@@ -55,7 +54,7 @@ pcall(function()
     if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
 end)
 
-Library:Notify("Ro-Netrium Successfully Loaded!", 5, "Ro-Netrium", "info")
+Library:Notify("Ro-Netrium V9 Successfully Loaded!", 5, "Ro-Netrium", "info")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -131,13 +130,6 @@ local S = {
 local function effGunBurst()   return S.BurstMode and S.KillGunBurst   or 1 end
 local function effKnifeBurst() return S.BurstMode and S.KillKnifeBurst or 1 end
 local function effBatch()      return S.BatchMode and S.LagBatch       or 1 end
-
--- V10: Expose live combat state so the Mini-Version (Silent Aim) can
--- auto-pause while this script's combat features are active.
-AimEnv.RN_MainCombat = function()
-    return S.KillGunEnabled or S.KillKnifeEnabled or S.AutoShootEnabled
-        or S.CrashAllEnabled or S.LagEnabled
-end
 
 -- // [3] UTILITY FUNCTIONS
 local padList, padLast = {}, 0
@@ -622,13 +614,6 @@ task.spawn(function()
         end
     end
 end)
-
--- // [5c] SILENT AIM REMOVED (V10 - moved to the Mini-Version script)
--- Silent Aim now lives in the separate "Ro-Netrium Mini" script.
--- Compatibility: RN_MainCombat() below is exposed so the Mini-Version's
--- hook auto-pauses while this script's Kill All / Auto Shoot /
--- Crash All / Server Lag features are active.
-
 
 -- // [6] SERVER LAG
 local function lagArgs(name)
@@ -2414,7 +2399,6 @@ Main:CreateToggle({Name = "Wall Check", Icon = "shield", Flag = "MVSD_WallCheck"
 Main:CreateSlider({Name = "Auto Shoot Cooldown", Icon = "timer", Min = 0.01, Max = 6, Default = 0.1, Step = 0.05, Flag = "MVSD_AutoShootCooldown",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.AutoShootCooldown = v end})
 
--- V10: Silent Aim section removed - moved to the Mini-Version script.
 Main:CreateSection("Kill All (Ultra Fast)")
 local tKillGun = Main:CreateToggle({Name = "Kill All Gun", Icon = "crosshair", Flag = "MVSD_KillGun", Default = false,
     Tooltip = "High-speed shooting, pauses Knife kill",
@@ -2824,9 +2808,6 @@ Guide:CreateParagraph({Title = "Auto Shoot", Icon = "target",
 Guide:CreateParagraph({Title = "Auto Equip Gun", Icon = "package",
     Content = "Keeps a gun equipped automatically.\nAuto-paused while Kill Knife, Crash All, or knife Server Lag is active.\nUseful so you don't accidentally hold a knife when you need to shoot."})
 
-Guide:CreateParagraph({Title = "Silent Aim (Moved to Mini-Version)", Icon = "crosshair",
-    Content = "Silent Aim now lives in the separate Mini-Version script (Ro-Netrium Mini).\n\nHow to use:\n1. Execute the main Ro-Netrium script (this one) as usual\n2. Execute the Mini-Version script alongside it for Silent Aim\n3. In the Mini-Version: enable 'Enable Silent Aim', hold a gun and click\n\nMini-Version features:\n- Enable Silent Aim toggle\n- Wall Check (ON = bullets never go through walls)\n- Aim Part (Leg / Arm / Torso / Head)\n- Max Distance (0 = Unlimited)\n- Toggle keybind (default J)\n\nThe Mini-Version automatically pauses while this main script's\nKill All / Auto Shoot / Crash All / Server Lag features are active."})
-
 Guide:CreateSection("Kill All")
 Guide:CreateParagraph({Title = "Kill All Gun / Knife", Icon = "crosshair",
     Content = "Kill All Gun: high-speed shooting of all valid enemies. Pauses Knife kill when active.\nKill All Knife: high-speed throwing. Auto-paused if Kill Gun is ON.\n\nDelay: time between each kill pass (lower = faster, but more lag).\nBurst Mode: unlocks burst sliders. OFF = 1 hit per tick.\nKill Gun/Knife Burst: how many hits to send per pass (requires Burst Mode ON).\n\nWarning: Burst above 20x can cause heavy character delay / rubber-banding and high ping."})
@@ -2869,11 +2850,7 @@ Guide:CreateParagraph({Title = "Blacklist & Whitelist", Icon = "shield",
 
 Guide:CreateSection("Keybinds")
 Guide:CreateParagraph({Title = "Keybind Reference", Icon = "key",
-    Content = "Combat:\n- G = Kill All Gun toggle\n- H = Kill All Knife toggle\n- T = Crash All toggle\n- Y = Auto Shoot toggle\n- V = Auto Equip Gun toggle\n\nSilent Aim: moved to the separate Mini-Version script (default key J there)\n- U = Auto Unanchor toggle\n\nAnti Lag:\n- K = Anti Lag toggle\n\nFarm:\n- F3 = Farm Section 1 Left\n- F4 = Farm Section 1 Right\n- F5 = Farm Section 2 Left\n- F7 = Farm Section 2 Right\n\nInterface:\n- RightShift = Toggle whole UI\n- RightControl = Hide/Show Interface"})
-
-Guide:CreateSection("Version Info")
-Guide:CreateParagraph({Title = "Ro-Netrium V10", Icon = "info",
-    Content = "Version: V10\nCreated by: Zaycapcay & Exterminate0\nGame: Murderer Vs Sheriff Duels\n\nV10 Changelog:\n- MOVED: Silent Aim into the separate Mini-Version script (this main script no longer contains it).\n- ADDED: RN_MainCombat() exposure so the Mini-Version auto-pauses while Kill All / Auto Shoot / Crash All / Server Lag is active.\n\nV9 Changelog:\n- FIXED: Stack Overflow (C stack overflow) caused by __namecall hook accumulating on every re-execution. The hook now stores the ORIGINAL namecall once and always calls it directly - no chain.\n- FIXED: Event connections no longer stack up on re-execution - all tracked and disconnected before creating new ones.\n- FIXED: task.spawn loops no longer stack up on re-execution.\n\nPrevious versions:\nV8: Removed cooldowns + animation pack, fixed ESP match filter, ESP range unlimited, added Guide tab\nV7: Gun Cooldown, reinforced Anti-Lag/Crash All, Animation Spoofing, unlimited Silent Aim distance\nV6: Silent Aim fix (no double bullets), Anti-Lag keybind, ESP reinforced\nV5: Paginated Pad Monitor, cleaned Anti-Player"})
+    Content = "Combat:\n- G = Kill All Gun toggle\n- H = Kill All Knife toggle\n- T = Crash All toggle\n- Y = Auto Shoot toggle\n- J = Silent Aim toggle\n- V = Auto Equip Gun toggle\n- U = Auto Unanchor toggle\n\nAnti Lag:\n- K = Anti Lag toggle\n\nFarm:\n- F3 = Farm Section 1 Left\n- F4 = Farm Section 1 Right\n- F5 = Farm Section 2 Left\n- F7 = Farm Section 2 Right\n\nInterface:\n- RightShift = Toggle whole UI\n- RightControl = Hide/Show Interface"})
 
 -- // [11] KEYBIND TAB
 local function bindNotify(label, state, icon)
@@ -3019,6 +2996,13 @@ if Window._extraCleanups then
         pcall(function() if ESP_FOLDER and ESP_FOLDER.Parent then ESP_FOLDER:Destroy() end end)
         pcall(function() if PadMon.frame and PadMon.frame.Parent then PadMon.frame:Destroy() end end)
         pcall(function() if PadMon.ownGui and PadMon.ownGui.Parent then PadMon.ownGui:Destroy() end end)
+        pcall(function()
+            if AimEnv.RN_SilentHooked then
+                local mt = getrawmetatable(game)
+                setreadonly(mt, false)
+                setreadonly(mt, true)
+            end
+        end)
     end)
 end
 
