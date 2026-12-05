@@ -2,7 +2,7 @@
     ============================================================
     RO-NETRIUM: Murderer Vs Sheriff Duels
     Powered by: Zaycapcay & Exterminate0
-    V9: Stack Overflow Fix
+    V10: Silent Aim separated into the Mini-Version script
     ============================================================
 ]]
 
@@ -38,7 +38,7 @@ local Window = Library:CreateWindow({
     Title = "Ro-Netrium", Subtitle = "Created By Zaycapcay & Exterminate0",
     Tags = {
         { Text = "MVSD",     Icon = "gamepad-2", Color = Color3.fromRGB(255,204,0),  TextColor = Color3.new(0,0,0) },
-        { Text = "RNET-A14", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
+        { Text = "RNET-A15", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
         { Text = "NEW PATCH", Icon = "shield",    Color = Color3.fromRGB(46,230,110), TextColor = Color3.new(0,0,0) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
@@ -55,7 +55,7 @@ pcall(function()
     if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
 end)
 
-Library:Notify("Ro-Netrium V9 Successfully Loaded!", 5, "Ro-Netrium", "info")
+Library:Notify("Ro-Netrium Successfully Loaded!", 5, "Ro-Netrium", "info")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -83,11 +83,6 @@ local ThrowStart = Remotes and Remotes:FindFirstChild("ThrowStart")
 -- V8: ESPRange default 0 = Unlimited
 local S = {
     AutoShootEnabled = false, AutoShootCooldown = 0.1, WallCheck = true,
-
-    SilentAimEnabled = false,
-    SilentAimPart = "Torso",
-    SilentAimMaxDist = 0,             -- 0 = UNLIMITED
-    SilentAimWallCheck = true,
 
     AutoUnanchor = false,
 
@@ -136,6 +131,13 @@ local S = {
 local function effGunBurst()   return S.BurstMode and S.KillGunBurst   or 1 end
 local function effKnifeBurst() return S.BurstMode and S.KillKnifeBurst or 1 end
 local function effBatch()      return S.BatchMode and S.LagBatch       or 1 end
+
+-- V10: Expose live combat state so the Mini-Version (Silent Aim) can
+-- auto-pause while this script's combat features are active.
+AimEnv.RN_MainCombat = function()
+    return S.KillGunEnabled or S.KillKnifeEnabled or S.AutoShootEnabled
+        or S.CrashAllEnabled or S.LagEnabled
+end
 
 -- // [3] UTILITY FUNCTIONS
 local padList, padLast = {}, 0
@@ -621,296 +623,11 @@ task.spawn(function()
     end
 end)
 
--- // [5c] SILENT AIM (HOOK-BASED, NO DOUBLE FIRE) + UNLIMITED DISTANCE
--- V9: AimEnv already defined at top of script
-
-if AimEnv.RN_AimConn then
-    pcall(function() AimEnv.RN_AimConn:Disconnect() end)
-    AimEnv.RN_AimConn = nil
-end
-if AimEnv.RN_AimDrawing then
-    pcall(function() AimEnv.RN_AimDrawing.Visible = false end)
-    pcall(function() AimEnv.RN_AimDrawing:Remove() end)
-    pcall(function() AimEnv.RN_AimDrawing:Destroy() end)
-    AimEnv.RN_AimDrawing = nil
-end
-pcall(function()
-    if Drawing and typeof(Drawing.clear) == "function" then Drawing.clear() end
-end)
-
-local function purgeAimGuis()
-    local parents = {}
-    pcall(function() table.insert(parents, game:GetService("CoreGui")) end)
-    pcall(function()
-        local pg = LocalPlayer:FindFirstChild("PlayerGui")
-        if pg then table.insert(parents, pg) end
-    end)
-    if typeof(gethui) == "function" then
-        pcall(function() local h = gethui(); if h then table.insert(parents, h) end end)
-    end
-    for _, p in ipairs(parents) do
-        if p then
-            for _, ch in ipairs(p:GetChildren()) do
-                if ch.Name == "RN_AimCircle" then pcall(function() ch:Destroy() end) end
-            end
-        end
-    end
-end
-purgeAimGuis()
-task.delay(1.5, purgeAimGuis)
-task.delay(4, purgeAimGuis)
-
-local function aimCenter()
-    local cam = Workspace.CurrentCamera
-    if not cam then return Vector2.new(0, 0) end
-    if UserInputService.TouchEnabled and not UserInputService.MouseEnabled then
-        return cam.ViewportSize / 2
-    end
-    local inset = GuiService:GetGuiInset()
-    local m = UserInputService:GetMouseLocation()
-    return Vector2.new(m.X + inset.X, m.Y + inset.Y)
-end
-
-local function getAimPart(char)
-    if not char then return nil end
-    local function pick(list)
-        for _, n in ipairs(list) do
-            local p = char:FindFirstChild(n)
-            if p and p:IsA("BasePart") then return p end
-        end
-        return nil
-    end
-    local c = S.SilentAimPart
-    if c == "Head" then
-        return pick({ "Head", "HumanoidRootPart" })
-    elseif c == "Arm" then
-        return pick({ "RightUpperArm", "RightLowerArm", "RightHand", "Right Arm",
-                      "LeftUpperArm", "LeftLowerArm", "LeftHand", "Left Arm", "HumanoidRootPart" })
-    elseif c == "Leg" then
-        return pick({ "RightUpperLeg", "RightLowerLeg", "RightFoot", "Right Leg",
-                      "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "Left Leg", "HumanoidRootPart" })
-    else
-        return pick({ "UpperTorso", "Torso", "LowerTorso", "HumanoidRootPart" })
-    end
-end
-
-local function firstOnScreen(cam, tc, root)
-    local list = {}
-    local ap = getAimPart(tc)
-    if ap then list[#list + 1] = ap end
-    local t2 = tc:FindFirstChild("UpperTorso") or tc:FindFirstChild("Torso")
-    local h2 = tc:FindFirstChild("Head")
-    if t2 then list[#list + 1] = t2 end
-    if h2 then list[#list + 1] = h2 end
-    if root then list[#list + 1] = root end
-    for _, p in ipairs(list) do
-        if p and p.Parent then
-            local sp, on = cam:WorldToViewportPoint(p.Position)
-            if on and sp.Z > 0 then
-                return p, Vector2.new(sp.X, sp.Y)
-            end
-        end
-    end
-    return nil
-end
-
-local function saVisible(origin, part, targetChar, baseIgnore)
-    if not part or not part.Parent then return false end
-    local ignore = {}
-    for _, v in ipairs(baseIgnore) do ignore[#ignore + 1] = v end
-    local from = origin
-    for _ = 1, 8 do
-        local dir = part.Position - from
-        if dir.Magnitude <= 0.05 then return true end
-        local rp = RaycastParams.new()
-        rp.FilterType = Enum.RaycastFilterType.Exclude
-        rp.FilterDescendantsInstances = ignore
-        rp.IgnoreWater = true
-        local hit = Workspace:Raycast(from, dir, rp)
-        if not hit or not hit.Instance then return false end
-        if hit.Instance:IsDescendantOf(targetChar) then return true end
-        local solid, trans = true, 0
-        pcall(function() solid = hit.Instance.CanCollide end)
-        pcall(function() trans = hit.Instance.Transparency end)
-        if (not solid) or trans >= 0.9 then
-            ignore[#ignore + 1] = hit.Instance
-            from = hit.Position + dir.Unit * 0.05
-        else
-            return false
-        end
-    end
-    return false
-end
-
--- Compute the best silent-aim target (0 = unlimited distance)
-local function computeSilentTarget()
-    if not ShootGun then return nil end
-    local myRoot = myMatchRoot()
-    if not myRoot then return nil end
-    if not heldGun() then return nil end
-    local cam = Workspace.CurrentCamera
-    if not cam then return nil end
-    local myTeam = LocalPlayer.Team
-    local center = aimCenter()
-    local origin = myRoot.Position + Vector3.new(0, 1.5, 0)
-    local maxDist = (S.SilentAimMaxDist and S.SilentAimMaxDist > 0) and S.SilentAimMaxDist or math.huge
-
-    local cands = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and teamOk(plr) then
-            local char = plr.Character
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            local rt = char and char:FindFirstChild("HumanoidRootPart")
-            if char and hum and rt and hum.Health > 0 and char:IsDescendantOf(Workspace) then
-                local d3 = (rt.Position - myRoot.Position).Magnitude
-                if d3 <= maxDist and not nearPad(rt.Position) then
-                    local part, sp = firstOnScreen(cam, char, rt)
-                    if part and sp then
-                        cands[#cands + 1] = { char = char, root = rt, part = part, sp = sp, team = plr.Team, d3 = d3 }
-                    end
-                end
-            end
-        end
-    end
-    if #cands == 0 then return nil end
-
-    local oppTeam, oppD
-    for _, c in ipairs(cands) do
-        if c.team ~= myTeam and (not oppD or c.d3 < oppD) then
-            oppD, oppTeam = c.d3, c.team
-        end
-    end
-    if not oppTeam then return nil end
-
-    local list = {}
-    for _, c in ipairs(cands) do
-        if c.team == oppTeam then
-            c.aimDist = (c.sp - center).Magnitude
-            list[#list + 1] = c
-        end
-    end
-    if #list == 0 then return nil end
-    table.sort(list, function(a, b) return a.aimDist < b.aimDist end)
-
-    local baseIgnore = { LocalPlayer.Character, cam }
-    for _, c in ipairs(list) do
-        local tryParts = { c.part }
-        local t2 = c.char:FindFirstChild("UpperTorso") or c.char:FindFirstChild("Torso")
-        local h2 = c.char:FindFirstChild("Head")
-        if t2 then tryParts[#tryParts + 1] = t2 end
-        if h2 then tryParts[#tryParts + 1] = h2 end
-        if c.root then tryParts[#tryParts + 1] = c.root end
-        for _, p in ipairs(tryParts) do
-            if p and p.Parent then
-                local visible = true
-                if S.SilentAimWallCheck then
-                    visible = saVisible(origin, p, c.char, baseIgnore)
-                end
-                if visible then
-                    return {
-                        origin = origin,
-                        pos = p.Position,
-                        part = p,
-                        root = myRoot,
-                    }
-                end
-            end
-        end
-    end
-    return nil
-end
-
--- // [5c-2] NATIVE SINGLE-PACKET __namecall HOOK (C-stack-overflow proof)
--- FIX 1: native IsA  -> game.IsA diambil lewat __index (fungsi C asli),
---         cek tipe TIDAK lewat __namecall (tidak rekursif).
--- FIX 2: 1 peluru = 1 namecall -> hook memanggil native original TEPAT SATU KALI
---         lalu return; guard re-entrancy mencegah hook memproses ulang dirinya sendiri.
--- FIX 3: install SEKALI saja (idempotent). Re-exec hanya update config, tidak
---         memasang hook baru -> tidak ada rantai hook -> tidak ada C stack overflow.
-
-local NativeIsA = game.IsA -- native C function, bypass __namecall
-
--- Config hidup yang dibaca oleh SATU hook (di-update tiap eksekusi)
-AimEnv.RN_HookCfg = {
-	ShootGun = ShootGun,
-	S = S,
-	compute = computeSilentTarget,
-	tracer = makeTracer,
-	sound = makeSound,
-	internal = function() return RN_InternalFire end,
-}
-
--- Tangkap original ASLI hanya sekali (pertama kali = fungsi C murni)
-if not AimEnv.RN_TrueNamecall then
-	AimEnv.RN_TrueNamecall = getrawmetatable(game).__namecall
-end
-local TRUE_NAMECALL = AimEnv.RN_TrueNamecall
-
-local function installSilentHook()
-	if AimEnv.RN_HookInstalled then return end -- JANGAN pasang ulang (anti-rantai)
-	local mt = getrawmetatable(game)
-	local ok = pcall(function()
-		setreadonly(mt, false)
-		mt.__namecall = newcclosure(function(self, ...)
-			-- GUARD: kalau sudah di dalam hook, langsung ke native (1 paket)
-			if AimEnv.RN_InHook then
-				return TRUE_NAMECALL(self, ...)
-			end
-
-			local cfg = AimEnv.RN_HookCfg
-			local method = getnamecallmethod()
-
-			if method == "FireServer"
-				and cfg and cfg.ShootGun
-				and rawequal(self, cfg.ShootGun)          -- rawequal, bukan __eq
-				and NativeIsA(self, "RemoteEvent")        -- native IsA (FIX 1)
-				and cfg.S.SilentAimEnabled
-				and not cfg.S.KillGunEnabled
-				and not cfg.S.AutoShootEnabled
-				and not cfg.internal()
-			then
-				local isOurs = false
-				pcall(function() isOurs = checkcaller and checkcaller() end)
-				if not isOurs then
-					local target = cfg.compute()
-					if target then
-						local args = {...}
-						args[1] = target.origin
-						args[2] = target.pos
-						args[3] = target.part
-						args[4] = target.pos
-
-						-- SATU paket namecall per tembakan (FIX 2)
-						AimEnv.RN_InHook = true
-						pcall(function()
-							cfg.tracer(target.origin, target.pos)
-							cfg.sound(139527135965700, target.root, 1)
-						end)
-						local ok2, r = pcall(TRUE_NAMECALL, self, unpack(args))
-						AimEnv.RN_InHook = false
-						if ok2 then return r else error(r, 2) end
-					end
-				end
-			end
-
-			-- Default: tepat SATU panggilan native, tidak diproses ulang
-			return TRUE_NAMECALL(self, ...)
-		end)
-		setreadonly(mt, true)
-	end)
-	if ok then
-		AimEnv.RN_HookInstalled = true
-		AimEnv.RN_SilentHooked = true
-	else
-		warn("[Ro-Netrium] Silent Aim hook gagal dipasang")
-	end
-end
-installSilentHook()
--- Hook persisten: TIDAK perlu reinstall saat respawn (install-once).
-trackConn(LocalPlayer.CharacterAdded:Connect(function()
-    task.wait(0.5)
-    if not AimEnv.RN_SilentHooked then installSilentHook() end
-end))
+-- // [5c] SILENT AIM REMOVED (V10 - moved to the Mini-Version script)
+-- Silent Aim now lives in the separate "Ro-Netrium Mini" script.
+-- Compatibility: RN_MainCombat() below is exposed so the Mini-Version's
+-- hook auto-pauses while this script's Kill All / Auto Shoot /
+-- Crash All / Server Lag features are active.
 
 
 -- // [6] SERVER LAG
@@ -2697,23 +2414,7 @@ Main:CreateToggle({Name = "Wall Check", Icon = "shield", Flag = "MVSD_WallCheck"
 Main:CreateSlider({Name = "Auto Shoot Cooldown", Icon = "timer", Min = 0.01, Max = 6, Default = 0.1, Step = 0.05, Flag = "MVSD_AutoShootCooldown",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.AutoShootCooldown = v end})
 
-Main:CreateSection("Silent Aim (Manual)")
-local tSilentAim = Main:CreateToggle({Name = "Enable Silent Aim Manual", Icon = "crosshair", Flag = "MVSD_SilentAim", Default = false,
-    Tooltip = "Hook-based: each natural gun click is redirected to ONE enemy nearest your aim",
-    Callback = function(v)
-        S.SilentAimEnabled = v
-        Library:Notify(v and "Silent Aim ON" or "Silent Aim OFF.", 3, "Silent Aim", "crosshair")
-    end})
-Main:CreateToggle({Name = "Silent Aim Wall Check", Icon = "shield", Flag = "MVSD_SilentWall", Default = true,
-    Tooltip = "ON = bullets never go through walls",
-    Callback = function(v) S.SilentAimWallCheck = v end})
-Main:CreateDropdown({Name = "Aim Part", Icon = "user", Options = {"Leg", "Arm", "Torso", "Head"},
-    Default = "Torso", Flag = "MVSD_SilentPart",
-    Callback = function(v) S.SilentAimPart = v end})
-Main:CreateSlider({Name = "Aim Max Distance (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 5000, Default = 0, Step = 50, Flag = "MVSD_SilentMaxDist",
-    Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
-    Callback = function(v) S.SilentAimMaxDist = v end})
-
+-- V10: Silent Aim section removed - moved to the Mini-Version script.
 Main:CreateSection("Kill All (Ultra Fast)")
 local tKillGun = Main:CreateToggle({Name = "Kill All Gun", Icon = "crosshair", Flag = "MVSD_KillGun", Default = false,
     Tooltip = "High-speed shooting, pauses Knife kill",
@@ -3123,9 +2824,8 @@ Guide:CreateParagraph({Title = "Auto Shoot", Icon = "target",
 Guide:CreateParagraph({Title = "Auto Equip Gun", Icon = "package",
     Content = "Keeps a gun equipped automatically.\nAuto-paused while Kill Knife, Crash All, or knife Server Lag is active.\nUseful so you don't accidentally hold a knife when you need to shoot."})
 
-Guide:CreateSection("Silent Aim")
-Guide:CreateParagraph({Title = "Silent Aim (Beta)", Icon = "crosshair",
-    Content = "How it works: hooks the game's __namecall metamethod to intercept the tool's natural ShootGun:FireServer call.\nWhen you click, the shot is redirected to the enemy nearest your aim point.\n\nKey features:\n- Only ONE shot per click (no double bullets)\n- Works while holding a gun and clicking anywhere\n- Targets the enemy team of your match\n- Each click hits the enemy nearest to your aim point\n\nAim Max Distance: 0 = UNLIMITED (can hit enemies at any distance)\nWall Check: ON = bullets never go through walls\nAim Part: which body part to target (Head, Torso, Arm, Leg)"})
+Guide:CreateParagraph({Title = "Silent Aim (Moved to Mini-Version)", Icon = "crosshair",
+    Content = "Silent Aim now lives in the separate Mini-Version script (Ro-Netrium Mini).\n\nHow to use:\n1. Execute the main Ro-Netrium script (this one) as usual\n2. Execute the Mini-Version script alongside it for Silent Aim\n3. In the Mini-Version: enable 'Enable Silent Aim', hold a gun and click\n\nMini-Version features:\n- Enable Silent Aim toggle\n- Wall Check (ON = bullets never go through walls)\n- Aim Part (Leg / Arm / Torso / Head)\n- Max Distance (0 = Unlimited)\n- Toggle keybind (default J)\n\nThe Mini-Version automatically pauses while this main script's\nKill All / Auto Shoot / Crash All / Server Lag features are active."})
 
 Guide:CreateSection("Kill All")
 Guide:CreateParagraph({Title = "Kill All Gun / Knife", Icon = "crosshair",
@@ -3169,11 +2869,11 @@ Guide:CreateParagraph({Title = "Blacklist & Whitelist", Icon = "shield",
 
 Guide:CreateSection("Keybinds")
 Guide:CreateParagraph({Title = "Keybind Reference", Icon = "key",
-    Content = "Combat:\n- G = Kill All Gun toggle\n- H = Kill All Knife toggle\n- T = Crash All toggle\n- Y = Auto Shoot toggle\n- J = Silent Aim toggle\n- V = Auto Equip Gun toggle\n- U = Auto Unanchor toggle\n\nAnti Lag:\n- K = Anti Lag toggle\n\nFarm:\n- F3 = Farm Section 1 Left\n- F4 = Farm Section 1 Right\n- F5 = Farm Section 2 Left\n- F7 = Farm Section 2 Right\n\nInterface:\n- RightShift = Toggle whole UI\n- RightControl = Hide/Show Interface"})
+    Content = "Combat:\n- G = Kill All Gun toggle\n- H = Kill All Knife toggle\n- T = Crash All toggle\n- Y = Auto Shoot toggle\n- V = Auto Equip Gun toggle\n\nSilent Aim: moved to the separate Mini-Version script (default key J there)\n- U = Auto Unanchor toggle\n\nAnti Lag:\n- K = Anti Lag toggle\n\nFarm:\n- F3 = Farm Section 1 Left\n- F4 = Farm Section 1 Right\n- F5 = Farm Section 2 Left\n- F7 = Farm Section 2 Right\n\nInterface:\n- RightShift = Toggle whole UI\n- RightControl = Hide/Show Interface"})
 
 Guide:CreateSection("Version Info")
-Guide:CreateParagraph({Title = "Ro-Netrium V9", Icon = "info",
-    Content = "Version: V9\nCreated by: Zaycapcay & Exterminate0\nGame: Murderer Vs Sheriff Duels\n\nV9 Changelog:\n- FIXED: Stack Overflow (C stack overflow) caused by __namecall hook accumulating on every re-execution. The hook now stores the ORIGINAL namecall once and always calls it directly - no chain.\n- FIXED: Event connections no longer stack up on re-execution - all tracked and disconnected before creating new ones.\n- FIXED: task.spawn loops no longer stack up on re-execution.\n\nPrevious versions:\nV8: Removed cooldowns + animation pack, fixed ESP match filter, ESP range unlimited, added Guide tab\nV7: Gun Cooldown, reinforced Anti-Lag/Crash All, Animation Spoofing, unlimited Silent Aim distance\nV6: Silent Aim fix (no double bullets), Anti-Lag keybind, ESP reinforced\nV5: Paginated Pad Monitor, cleaned Anti-Player"})
+Guide:CreateParagraph({Title = "Ro-Netrium V10", Icon = "info",
+    Content = "Version: V10\nCreated by: Zaycapcay & Exterminate0\nGame: Murderer Vs Sheriff Duels\n\nV10 Changelog:\n- MOVED: Silent Aim into the separate Mini-Version script (this main script no longer contains it).\n- ADDED: RN_MainCombat() exposure so the Mini-Version auto-pauses while Kill All / Auto Shoot / Crash All / Server Lag is active.\n\nV9 Changelog:\n- FIXED: Stack Overflow (C stack overflow) caused by __namecall hook accumulating on every re-execution. The hook now stores the ORIGINAL namecall once and always calls it directly - no chain.\n- FIXED: Event connections no longer stack up on re-execution - all tracked and disconnected before creating new ones.\n- FIXED: task.spawn loops no longer stack up on re-execution.\n\nPrevious versions:\nV8: Removed cooldowns + animation pack, fixed ESP match filter, ESP range unlimited, added Guide tab\nV7: Gun Cooldown, reinforced Anti-Lag/Crash All, Animation Spoofing, unlimited Silent Aim distance\nV6: Silent Aim fix (no double bullets), Anti-Lag keybind, ESP reinforced\nV5: Paginated Pad Monitor, cleaned Anti-Player"})
 
 -- // [11] KEYBIND TAB
 local function bindNotify(label, state, icon)
@@ -3208,12 +2908,6 @@ Binds:CreateKeybind({Name = "Auto Shoot", Icon = "target", Flag = "Bind_AutoShoo
     Callback = function()
         tAutoShoot:Set(not S.AutoShootEnabled)
         bindNotify("Auto Shoot", S.AutoShootEnabled, "target")
-    end})
-Binds:CreateKeybind({Name = "Silent Aim", Icon = "crosshair", Flag = "Bind_SilentAim",
-    CurrentKeybind = Enum.KeyCode.J, Tooltip = "Toggle Silent Aim ON/OFF",
-    Callback = function()
-        tSilentAim:Set(not S.SilentAimEnabled)
-        bindNotify("Silent Aim", S.SilentAimEnabled, "crosshair")
     end})
 Binds:CreateKeybind({Name = "Auto Equip Gun", Icon = "package", Flag = "Bind_AutoEquipGun",
     CurrentKeybind = Enum.KeyCode.V, Tooltip = "Toggle Auto Equip Gun ON/OFF",
@@ -3317,7 +3011,6 @@ if Window._extraCleanups then
         S.KnifeReachAssist = false
         S.CrashAllEnabled = false
         S.LagEnabled = false
-        S.SilentAimEnabled = false
         ESP.Enabled = false
         AutoEquipGun.Enabled = false
         AP.AutoKill = false
@@ -3326,13 +3019,6 @@ if Window._extraCleanups then
         pcall(function() if ESP_FOLDER and ESP_FOLDER.Parent then ESP_FOLDER:Destroy() end end)
         pcall(function() if PadMon.frame and PadMon.frame.Parent then PadMon.frame:Destroy() end end)
         pcall(function() if PadMon.ownGui and PadMon.ownGui.Parent then PadMon.ownGui:Destroy() end end)
-        pcall(function()
-            if AimEnv.RN_SilentHooked then
-                local mt = getrawmetatable(game)
-                setreadonly(mt, false)
-                setreadonly(mt, true)
-            end
-        end)
     end)
 end
 
