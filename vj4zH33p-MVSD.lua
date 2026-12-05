@@ -38,7 +38,7 @@ local Window = Library:CreateWindow({
     Title = "Ro-Netrium", Subtitle = "Created By Zaycapcay & Exterminate0",
     Tags = {
         { Text = "MVSD",     Icon = "gamepad-2", Color = Color3.fromRGB(255,204,0),  TextColor = Color3.new(0,0,0) },
-        { Text = "RNET-A13", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
+        { Text = "RNET-A14", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
         { Text = "NEW PATCH", Icon = "shield",    Color = Color3.fromRGB(46,230,110), TextColor = Color3.new(0,0,0) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
@@ -118,7 +118,8 @@ local S = {
     AntiLagHeavyParts = true,
 
     ESPEnabled = false, ESPNames = true, ESPDistance = true,
-    ESPRange = 0,                     -- V8: 0 = UNLIMITED (only shows match opponents)
+    ESPTeam = true,                   -- NEW: show teammates (blue)
+    ESPRange = 0,
     MovementMode = "Normal",
 
     AntiAFK = true,
@@ -1104,20 +1105,10 @@ local function alInitialSweep()
 end
 
 -- // [7] ESP SYSTEM (V8 FIXED - MATCH ONLY)
--- V8 FIX: ESP was showing ALL players in-game (lobby + other matches).
--- Root cause: ESP only checked `not espNearPad` and distance, without
--- verifying the player is in YOUR match (opposite team).
---
--- V8 FIX:
---   * ESP only activates when LocalPlayer is in a match (myMatchRoot not nil)
---   * ESP only shows players on the OPPOSITE team (isInMyMatch check)
---   * This filters out: lobby players, same-team players, spectators
---   * ESP Range slider: 0 = Unlimited (shows all match opponents at any distance)
---   * Non-zero range limits to that many studs (for focusing on nearby opponents)
---
--- Result: ESP now ONLY shows your current match opponent(s), nothing else.
+-- V8 FIX: ESP was showing ALL players in-game (lobby + other matches)
+-- Result: ESP now ONLY shows your current match opponent(s),
 
-local ESP = { Enabled = false, Range = 0, Names = true, Distance = true, Objects = {} }
+local ESP = { Enabled = false, Range = 0, Names = true, Distance = true, Team = true, Objects = {} }
 local ESP_ENEMY = Color3.fromRGB(255, 60, 60)
 local ESP_TEAM  = Color3.fromRGB(60, 120, 255)
 
@@ -1247,68 +1238,84 @@ local function espClearAll()
     for _, p in ipairs(Players:GetPlayers()) do espRemove(p) end
 end
 
--- V8: ESP update - only show players in OUR match (opposite team)
+-- NEW: teammate check = SAME team + both in match (kebalikan isInMyMatch)
+local function isTeamInMyMatch(plr)
+	if not plr or plr == LocalPlayer or not plr.Parent then return false end
+	if not teamOk(LocalPlayer) then return false end
+	if not teamOk(plr) then return false end
+	local myTeam, theirTeam = LocalPlayer.Team, plr.Team
+	if not myTeam or not theirTeam then return false end
+	if myTeam ~= theirTeam then return false end   -- MUST be SAME team
+	local char = plr.Character
+	if not char or not char.Parent or not char:IsDescendantOf(Workspace) then return false end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not hum or hum.Health <= 0 or not root or not root.Parent then return false end
+	return true, root, hum, char
+end
+
+-- ESP update: ENEMY = red, TEAMMATE = blue
 local function espUpdate()
-    if ESP.Enabled then clearLibraryESP() end
-    -- V8: Must be in a match to show ESP
-    local myRoot = myMatchRoot()
-    if not myRoot then
-        -- Not in match - clear all ESP
-        for _, p in ipairs(Players:GetPlayers()) do espRemove(p) end
-        return
-    end
-    -- V8: 0 = Unlimited range
-    local maxRange = (ESP.Range and ESP.Range > 0) and ESP.Range or math.huge
+	if ESP.Enabled then clearLibraryESP() end
+	local myRoot = myMatchRoot()
+	if not myRoot then
+		for _, p in ipairs(Players:GetPlayers()) do espRemove(p) end
+		return
+	end
+	local maxRange = (ESP.Range and ESP.Range > 0) and ESP.Range or math.huge
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p == LocalPlayer then
+			espRemove(p)
+		else
+			local show, color, dist = false, ESP_ENEMY, 0
 
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p == LocalPlayer then
-            espRemove(p)
-        else
-            -- V8 FIX: Use isInMyMatch - only opposite team in our match
-            local inMyMatch, root, hum = isInMyMatch(p)
-            local show, color, dist = false, ESP_ENEMY, 0
+			-- 1) ENEMY (red) - opposite team in our match
+			local isEnemy, root, hum = isInMyMatch(p)
+			if isEnemy and root and hum and hum.Health > 0 then
+				dist = (root.Position - myRoot.Position).Magnitude
+				if dist <= maxRange then
+					show = true
+					color = ESP_ENEMY
+				end
+			end
 
-            if inMyMatch and root and hum and hum.Health > 0 then
-                dist = (root.Position - myRoot.Position).Magnitude
-                if dist <= maxRange then
-                    show = true
-                    -- Always enemy color since isInMyMatch already filters to opposite team
-                    color = ESP_ENEMY
-                end
-            end
+			-- 2) TEAMMATE (blue) - same team in our match
+			if not show and ESP.Team then
+				local isMate, mroot, mhum = isTeamInMyMatch(p)
+				if isMate and mroot and mhum and mhum.Health > 0 then
+					dist = (mroot.Position - myRoot.Position).Magnitude
+					if dist <= maxRange then
+						show = true
+						color = ESP_TEAM
+					end
+				end
+			end
 
-            if show then
-                local o = ESP.Objects[p]
-                local needCreate = not o
-                if o and (not o.char or not o.char.Parent or not o.char:IsDescendantOf(Workspace)) then
-                    needCreate = true
-                end
-                if o and o.hl and (not o.hl.Adornee or not o.hl.Adornee.Parent) then
-                    if not espRebind(p, o) then
-                        needCreate = true
-                    end
-                end
-
-                if needCreate then
-                    espCreate(p, color, dist)
-                else
-                    if o.color ~= color then
-                        o.color = color
-                        if o.hl then o.hl.FillColor = color o.hl.OutlineColor = color end
-                        if o.txt then o.txt.TextColor3 = color end
-                    end
-                    if o.dist then
-                        o.dist.Text = string.format("[%dm]", math.floor(dist))
-                    end
-                    if o.hl and (not o.hl.Adornee or not o.hl.Adornee.Parent) then
-                        espRebind(p, o)
-                    end
-                end
-            else
-                espRemove(p)
-            end
-        end
-    end
+			if show then
+				local o = ESP.Objects[p]
+				local needCreate = not o
+				if o and (not o.char or not o.char.Parent or not o.char:IsDescendantOf(Workspace)) then
+					needCreate = true
+				end
+				if o and o.hl and (not o.hl.Adornee or not o.hl.Adornee.Parent) then
+					if not espRebind(p, o) then needCreate = true end
+				end
+				if needCreate then
+					espCreate(p, color, dist)
+				else
+					if o.color ~= color then
+						o.color = color
+						if o.hl then o.hl.FillColor = color o.hl.OutlineColor = color end
+						if o.txt then o.txt.TextColor3 = color end
+					end
+					if o.dist then o.dist.Text = string.format("[%dm]", math.floor(dist)) end
+					if o.hl and (not o.hl.Adornee or not o.hl.Adornee.Parent) then espRebind(p, o) end
+				end
+			else
+				espRemove(p)
+			end
+		end
+	end
 end
 
 task.spawn(function()
@@ -2695,7 +2702,7 @@ local tSilentAim = Main:CreateToggle({Name = "Enable Silent Aim Manual", Icon = 
     Tooltip = "Hook-based: each natural gun click is redirected to ONE enemy nearest your aim",
     Callback = function(v)
         S.SilentAimEnabled = v
-        Library:Notify(v and "Silent Aim ON (Beta)" or "Silent Aim OFF.", 3, "Silent Aim", "crosshair")
+        Library:Notify(v and "Silent Aim ON" or "Silent Aim OFF.", 3, "Silent Aim", "crosshair")
     end})
 Main:CreateToggle({Name = "Silent Aim Wall Check", Icon = "shield", Flag = "MVSD_SilentWall", Default = true,
     Tooltip = "ON = bullets never go through walls",
@@ -2803,9 +2810,9 @@ Player:CreateToggle({Name = "Anti AFK / Idle", Icon = "timer", Flag = "MVSD_Anti
         Library:Notify(v and "Anti AFK ON." or "Anti AFK OFF.", 3, "Anti AFK", "timer")
     end})
 
-Player:CreateSection("ESP (V8 Match-Only Fix)")
+Player:CreateSection("ESP PLAYER")
 Player:CreateToggle({Name = "ESP Player", Icon = "eye", Flag = "MVSD_ESP", Default = false,
-    Tooltip = "V8 FIX: Only shows players in YOUR match (opposite team). Lobby and other matches are filtered out.",
+    Tooltip = "Only shows players in YOUR match (opposite team). Lobby and other matches are filtered out",
     Callback = function(v)
         S.ESPEnabled = v
         ESP.Enabled = v
@@ -2825,6 +2832,18 @@ Player:CreateToggle({Name = "ESP Names", Icon = "type", Flag = "MVSD_ESPNames", 
     Callback = function(v) S.ESPNames = v ESP.Names = v end})
 Player:CreateToggle({Name = "ESP Distance", Icon = "gauge", Flag = "MVSD_ESPDistance", Default = true,
     Callback = function(v) S.ESPDistance = v ESP.Distance = v end})
+Player:CreateToggle({Name = "ESP Team", Icon = "users", Flag = "MVSD_ESPTeam", Default = true,
+	Tooltip = "Show teammates in YOUR match with BLUE highlight",
+	Callback = function(v)
+		S.ESPTeam = v
+		ESP.Team = v
+		if not v then
+			-- drop existing blue objects immediately
+			for p, o in pairs(ESP.Objects) do
+				if o.color == ESP_TEAM then espRemove(p) end
+			end
+		end
+	end})
 -- V8: ESP Range now 0 = Unlimited, default 0
 Player:CreateSlider({Name = "ESP Range (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 5000, Default = 0, Step = 50, Flag = "MVSD_ESPRange",
     Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
