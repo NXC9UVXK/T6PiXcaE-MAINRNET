@@ -3677,7 +3677,7 @@ local Mod = Window:CreateTab("Modification", "zap")
 Mod:CreateSection("Gun")
 Mod:CreateSlider({
     Name = "Gun Cooldown", Icon = "timer", Flag = "MVSD_Mod_GunCD",
-    Min = 0, Max = 5, Default = 0, Step = 0.01,
+    Min = 0, Max = 5, Default = 2.50, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
     Tooltip = "Fire cooldown of your gun. 0.00 = no cooldown (Remove Gun Cooldown).",
     Callback = function(v) modSetGunCD(v) end})
@@ -3691,7 +3691,7 @@ Mod:CreateButton({Name = "Execute Gun Cooldown", Icon = "zap",
 Mod:CreateSection("Abilities Cooldown")
 Mod:CreateSlider({
     Name = "Dash Cooldown", Icon = "timer", Flag = "MVSD_Mod_DashCD",
-    Min = 0, Max = 5, Default = 0, Step = 0.01,
+    Min = 0, Max = 10, Default = 6, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
     Tooltip = "Dash ability cooldown. 0.00 = no cooldown.",
     Callback = function(v) modSetAbility("DashCooldown", v) end})
@@ -3700,7 +3700,7 @@ Mod:CreateButton({Name = "Execute Dash Cooldown", Icon = "zap",
     Callback = function() modExecAbility("DashCooldown", "Dash") end})
 Mod:CreateSlider({
     Name = "Sprint Cooldown", Icon = "timer", Flag = "MVSD_Mod_SprintCD",
-    Min = 0, Max = 5, Default = 0, Step = 0.01,
+    Min = 0, Max = 20, Default = 15, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
     Tooltip = "Sprint ability cooldown. 0.00 = no cooldown.",
     Callback = function(v) modSetAbility("SprintCooldown", v) end})
@@ -3709,7 +3709,7 @@ Mod:CreateButton({Name = "Execute Sprint Cooldown", Icon = "zap",
     Callback = function() modExecAbility("SprintCooldown", "Sprint") end})
 Mod:CreateSlider({
     Name = "Shroud Cooldown", Icon = "timer", Flag = "MVSD_Mod_ShroudCD",
-    Min = 0, Max = 5, Default = 0, Step = 0.01,
+    Min = 0, Max = 10, Default = 7, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
     Tooltip = "Shroud ability cooldown. 0.00 = no cooldown.",
     Callback = function(v) modSetAbility("ShroudCooldown", v) end})
@@ -3718,7 +3718,7 @@ Mod:CreateButton({Name = "Execute Shroud Cooldown", Icon = "zap",
     Callback = function() modExecAbility("ShroudCooldown", "Shroud") end})
 Mod:CreateSlider({
     Name = "Soul Reaper Cooldown", Icon = "timer", Flag = "MVSD_Mod_SoulReapCD",
-    Min = 0, Max = 5, Default = 0, Step = 0.01,
+    Min = 0, Max = 7, Default = 4, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
     Tooltip = "Soul Reaper combat delay. 0.00 = no delay.",
     Callback = function(v) modSetAbility("SoulReapCombatDelay", v) end})
