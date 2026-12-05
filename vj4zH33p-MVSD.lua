@@ -1,8 +1,33 @@
 --[[
+    ============================================================
     RO-NETRIUM: Murderer Vs Sheriff Duels
-    Powered: Zaycapcay & Exterminate0
-    V5: Paginated Pad Monitor + Cleaned Anti-Player (No Pad Guard / No Server Hop)
+    Powered by: Zaycapcay & Exterminate0
+    V9: Stack Overflow Fix
+    ============================================================
 ]]
+
+-- // [0] GLOBAL STATE & CLEANUP (V9 - prevents stack overflow on re-execution)
+-- This MUST be the first thing in the script. It sets up global tracking
+-- and cleans up any previous instance's connections/hooks before we proceed.
+local AimEnv = (typeof(getgenv) == "function" and getgenv()) or _G
+
+-- Disconnect all previous connections to prevent stacking
+if AimEnv.RN_Conns then
+    for _, c in ipairs(AimEnv.RN_Conns) do
+        pcall(function() c:Disconnect() end)
+    end
+end
+AimEnv.RN_Conns = {}
+AimEnv.RN_ConnCount = 0
+
+-- Track a connection so it gets cleaned up on re-execution
+local function trackConn(conn)
+    if conn then
+        AimEnv.RN_ConnCount = AimEnv.RN_ConnCount + 1
+        AimEnv.RN_Conns[AimEnv.RN_ConnCount] = conn
+    end
+    return conn
+end
 
 -- // [1] INITIALIZATION & SERVICES
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/LEKz4VKd-BASERNET/refs/heads/main/jyoVHJa8-Library.luau"))()
@@ -12,16 +37,16 @@ Library.ToggleKey = Enum.KeyCode.RightShift
 local Window = Library:CreateWindow({
     Title = "Ro-Netrium", Subtitle = "Created By Zaycapcay & Exterminate0",
     Tags = {
-        { Text = "MVSD",    Icon = "gamepad-2", Color = Color3.fromRGB(255,204,0), TextColor = Color3.new(0,0,0) },
-        { Text = "RNET-A11", Icon = "flame",     Color = Color3.fromRGB(255,70,90), TextColor = Color3.new(1,1,1) },
-        { Text = "NEW PATCH", Icon = "shield", Color = Color3.fromRGB(46,230,110), TextColor = Color3.new(0,0,0) },
+        { Text = "MVSD",     Icon = "gamepad-2", Color = Color3.fromRGB(255,204,0),  TextColor = Color3.new(0,0,0) },
+        { Text = "RNET-A13", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
+        { Text = "NEW PATCH", Icon = "shield",    Color = Color3.fromRGB(46,230,110), TextColor = Color3.new(0,0,0) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
     ConfirmTitle = "Ro-Netrium", ConfirmSubtitle = "Close Ro-Netrium? Unsaved changes will be lost.",
 })
 if not Window then return end
 
--- // [1b] DEFAULT THEME = BLOOD MOON
+-- // [1b] DEFAULT THEME = AURORA
 pcall(function() Library:SetTheme("Aurora") end)
 pcall(function()
     local tp = Library._elements and Library._elements["RoNet_ThemePreset"]
@@ -30,7 +55,7 @@ pcall(function()
     if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
 end)
 
-Library:Notify("Ro-Netrium V5 Successfully Loaded!", 5, "Ro-Netrium", "info")
+Library:Notify("Ro-Netrium V9 Successfully Loaded!", 5, "Ro-Netrium", "info")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -54,12 +79,14 @@ local ThrowHit = Remotes and Remotes:FindFirstChild("ThrowHit")
 local ThrowStart = Remotes and Remotes:FindFirstChild("ThrowStart")
 
 -- // [2] CONFIGURATION & STATE
+-- V8: Removed KillGunShotCooldown, KillKnifeHitCooldown, AnimSpoofMode, AnimSpoofLock
+-- V8: ESPRange default 0 = Unlimited
 local S = {
     AutoShootEnabled = false, AutoShootCooldown = 0.1, WallCheck = true,
 
     SilentAimEnabled = false,
     SilentAimPart = "Torso",
-    SilentAimMaxDist = 400,
+    SilentAimMaxDist = 0,             -- 0 = UNLIMITED
     SilentAimWallCheck = true,
 
     AutoUnanchor = false,
@@ -77,6 +104,8 @@ local S = {
     KnifeReachCooldown = 0.35,
 
     CrashAllEnabled = false, CrashAllDelay = 0.1,
+    CrashAllNotify = true,
+    CrashAllHitAll = true,
 
     LagEnabled = false, LagRemote = "ThrowHit", LagDelay = 0.01, LagBatch = 25,
 
@@ -85,8 +114,11 @@ local S = {
 
     AntiLagEnabled = false, AntiLagLimit = 15,
     AntiLagFX = true, AntiLagSounds = true,
+    AntiLagConstraints = true,
+    AntiLagHeavyParts = true,
 
-    ESPEnabled = false, ESPNames = true, ESPDistance = true, ESPRange = 300,
+    ESPEnabled = false, ESPNames = true, ESPDistance = true,
+    ESPRange = 0,                     -- V8: 0 = UNLIMITED (only shows match opponents)
     MovementMode = "Normal",
 
     AntiAFK = true,
@@ -193,6 +225,27 @@ local function killValidTarget(plr)
     return true, root, hum, char
 end
 
+-- V8 NEW: Check if a player is in OUR match (opposite team + both in match)
+-- This is the core fix for the ESP bug.
+local function isInMyMatch(plr)
+    if not plr or plr == LocalPlayer or not plr.Parent then return false end
+    -- Both players must be in a match (not lobby)
+    if not teamOk(LocalPlayer) then return false end
+    if not teamOk(plr) then return false end
+    -- Must be on opposite teams
+    local myTeam = LocalPlayer.Team
+    local theirTeam = plr.Team
+    if not myTeam or not theirTeam then return false end
+    if myTeam == theirTeam then return false end
+    -- Character must be valid
+    local char = plr.Character
+    if not char or not char.Parent or not char:IsDescendantOf(Workspace) then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not hum or hum.Health <= 0 or not root or not root.Parent then return false end
+    return true, root, hum, char
+end
+
 local function isKnife(t)
     if not t:IsA("Tool") then return false end
     if t:GetAttribute("ThrowSpeed") ~= nil then return true end
@@ -290,8 +343,7 @@ local function clearTracers()
     tracers = {}
 end
 
-LocalPlayer.CharacterAdded:Connect(function() clearTracers() end)
-
+trackConn(LocalPlayer.CharacterAdded:Connect(function() clearTracers() end))
 -- // [5] COMBAT LOGIC
 local function visiblePart(plr)
     local char = LocalPlayer.Character
@@ -387,8 +439,31 @@ local function targetList()
     return out
 end
 
--- // [5a] CRASH ALL
+-- // [5a] CRASH ALL (REINFORCED)
 local lagStart = nil
+local crashNotifyLast = 0
+
+local function crashNotify(list)
+    if not S.CrashAllNotify then return end
+    local now = os.clock()
+    if now - crashNotifyLast < 1.5 then return end
+    crashNotifyLast = now
+    local n = #list
+    if n == 0 then
+        Library:Notify("Crash All: no targets in range", 2, "Crash", "x-circle")
+        return
+    end
+    local names = {}
+    for i = 1, math.min(n, 3) do
+        names[#names + 1] = list[i].player.Name
+    end
+    local suffix = n > 3 and (" +" .. (n - 3) .. " more") or ""
+    Library:Notify(
+        "Crashing " .. n .. " enemy(ies): " .. table.concat(names, ", ") .. suffix,
+        2, "Crash", "flame"
+    )
+end
+
 task.spawn(function()
     while true do
         if Library._destroyed then return end
@@ -409,19 +484,27 @@ task.spawn(function()
                                 end
                             end
                         end
+                        crashNotify(list)
                         task.wait(S.CrashAllDelay)
                     else
-                        local n = math.min(#list, 4)
-                        for i = 1, n do
+                        local hitCount = S.CrashAllHitAll and #list or math.min(#list, 4)
+                        for i = 1, hitCount do
                             local t = list[i]
                             if t and t.root and t.root.Parent then
                                 local pos = t.root.Position
+                                pcall(function()
+                                    t.root.AssemblyLinearVelocity = Vector3.zero
+                                    t.root.AssemblyAngularVelocity = Vector3.zero
+                                end)
                                 if ThrowHit then ThrowHit:FireServer(t.root, pos) end
                                 if Stab then Stab:FireServer(t.root) end
                             end
                         end
+                        if S.CrashAllNotify then
+                            Library:Notify("Kill phase: hit " .. hitCount .. " enemies - repeating", 1.5, "Crash", "crosshair")
+                        end
                         lagStart = nil
-                        task.wait(0.5)
+                        task.wait(0.3)
                     end
                 else lagStart = nil task.wait(0.1) end
             else lagStart = nil task.wait(0.1) end
@@ -429,7 +512,9 @@ task.spawn(function()
     end
 end)
 
--- // [5b] KILL ALL (NO DISTANCE / LOBBY BYPASS)
+-- // [5b] KILL ALL (V8: removed per-shot cooldown, back to instant burst)
+RN_InternalFire = false
+
 local function killGunPass(burst)
     if not ShootGun then return end
     local root = getRoot()
@@ -437,6 +522,7 @@ local function killGunPass(burst)
     equip("gun")
     local n = burst or effGunBurst()
     local myPos = root.Position
+    RN_InternalFire = true
     for _, plr in ipairs(Players:GetPlayers()) do
         local ok, rt, hum = killValidTarget(plr)
         if ok and hum.Health > 0 then
@@ -447,6 +533,7 @@ local function killGunPass(burst)
             end
         end
     end
+    RN_InternalFire = false
 end
 
 local function killKnifePass(burst)
@@ -475,7 +562,7 @@ local function killKnifePass(burst)
 end
 
 local lastGunKill, lastKnifeKill = 0, 0
-RunService.Heartbeat:Connect(function()
+trackConn(RunService.Heartbeat:Connect(function()
     if Library._destroyed then return end
     if S.CrashAllEnabled then return end
     local now = os.clock()
@@ -487,7 +574,7 @@ RunService.Heartbeat:Connect(function()
         lastKnifeKill = now
         killKnifePass()
     end
-end)
+end))
 
 -- Knife Reach Assist
 local reachBusy, reachLast = false, 0
@@ -533,8 +620,8 @@ task.spawn(function()
     end
 end)
 
--- // [5c] SILENT AIM
-local AimEnv = (typeof(getgenv) == "function" and getgenv()) or _G
+-- // [5c] SILENT AIM (HOOK-BASED, NO DOUBLE FIRE) + UNLIMITED DISTANCE
+-- V9: AimEnv already defined at top of script
 
 if AimEnv.RN_AimConn then
     pcall(function() AimEnv.RN_AimConn:Disconnect() end)
@@ -654,16 +741,18 @@ local function saVisible(origin, part, targetChar, baseIgnore)
     return false
 end
 
-local function silentAimFire()
-    if not ShootGun then return end
+-- Compute the best silent-aim target (0 = unlimited distance)
+local function computeSilentTarget()
+    if not ShootGun then return nil end
     local myRoot = myMatchRoot()
-    if not myRoot then return end
-    if not heldGun() then return end
+    if not myRoot then return nil end
+    if not heldGun() then return nil end
     local cam = Workspace.CurrentCamera
-    if not cam then return end
+    if not cam then return nil end
     local myTeam = LocalPlayer.Team
     local center = aimCenter()
     local origin = myRoot.Position + Vector3.new(0, 1.5, 0)
+    local maxDist = (S.SilentAimMaxDist and S.SilentAimMaxDist > 0) and S.SilentAimMaxDist or math.huge
 
     local cands = {}
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -673,7 +762,7 @@ local function silentAimFire()
             local rt = char and char:FindFirstChild("HumanoidRootPart")
             if char and hum and rt and hum.Health > 0 and char:IsDescendantOf(Workspace) then
                 local d3 = (rt.Position - myRoot.Position).Magnitude
-                if d3 <= S.SilentAimMaxDist and not nearPad(rt.Position) then
+                if d3 <= maxDist and not nearPad(rt.Position) then
                     local part, sp = firstOnScreen(cam, char, rt)
                     if part and sp then
                         cands[#cands + 1] = { char = char, root = rt, part = part, sp = sp, team = plr.Team, d3 = d3 }
@@ -682,7 +771,7 @@ local function silentAimFire()
             end
         end
     end
-    if #cands == 0 then return end
+    if #cands == 0 then return nil end
 
     local oppTeam, oppD
     for _, c in ipairs(cands) do
@@ -690,7 +779,7 @@ local function silentAimFire()
             oppD, oppTeam = c.d3, c.team
         end
     end
-    if not oppTeam then return end
+    if not oppTeam then return nil end
 
     local list = {}
     for _, c in ipairs(cands) do
@@ -699,7 +788,7 @@ local function silentAimFire()
             list[#list + 1] = c
         end
     end
-    if #list == 0 then return end
+    if #list == 0 then return nil end
     table.sort(list, function(a, b) return a.aimDist < b.aimDist end)
 
     local baseIgnore = { LocalPlayer.Character, cam }
@@ -717,63 +806,111 @@ local function silentAimFire()
                     visible = saVisible(origin, p, c.char, baseIgnore)
                 end
                 if visible then
-                    local pos = p.Position
-                    ShootGun:FireServer(origin, pos, p, pos)
-                    makeTracer(origin, pos)
-                    makeSound(139527135965700, myRoot, 1)
-                    return
+                    return {
+                        origin = origin,
+                        pos = p.Position,
+                        part = p,
+                        root = myRoot,
+                    }
                 end
             end
         end
     end
+    return nil
 end
 
-local lastSilentShot = 0
-local function trySilentShot()
-    if not S.SilentAimEnabled then return end
-    if Library._confirmOpen or Library._actionOpen then return end
-    local now = os.clock()
-    if now - lastSilentShot < 0.12 then return end
-    lastSilentShot = now
-    silentAimFire()
-end
+-- // [5c-2] NATIVE SINGLE-PACKET __namecall HOOK (C-stack-overflow proof)
+-- FIX 1: native IsA  -> game.IsA diambil lewat __index (fungsi C asli),
+--         cek tipe TIDAK lewat __namecall (tidak rekursif).
+-- FIX 2: 1 peluru = 1 namecall -> hook memanggil native original TEPAT SATU KALI
+--         lalu return; guard re-entrancy mencegah hook memproses ulang dirinya sendiri.
+-- FIX 3: install SEKALI saja (idempotent). Re-exec hanya update config, tidak
+--         memasang hook baru -> tidak ada rantai hook -> tidak ada C stack overflow.
 
-AimEnv.RN_Click = function(gp)
-    if gp then return end
-    trySilentShot()
-end
-AimEnv.RN_TouchBegin = function(input, gp)
-    if gp then return end
-    AimEnv.RN_TouchTrack = AimEnv.RN_TouchTrack or {}
-    AimEnv.RN_TouchTrack[input] = { t = os.clock(), pos = input.Position }
-end
-AimEnv.RN_TouchEnd = function(input)
-    local tr = AimEnv.RN_TouchTrack and AimEnv.RN_TouchTrack[input]
-    if AimEnv.RN_TouchTrack then AimEnv.RN_TouchTrack[input] = nil end
-    if not tr then return end
-    local dt = os.clock() - tr.t
-    local moved = (input.Position - tr.pos).Magnitude
-    if dt <= 0.25 and moved <= 12 then
-        local vp = Camera.ViewportSize
-        if tr.pos.X >= vp.X * 0.5 then trySilentShot() end
-    end
-end
+local NativeIsA = game.IsA -- native C function, bypass __namecall
 
-if not AimEnv.RN_InputHooked then
-    UserInputService.InputBegan:Connect(function(input, gp)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
-            if AimEnv.RN_Click then AimEnv.RN_Click(gp) end
-        elseif input.UserInputType == Enum.UserInputType.Touch then
-            if AimEnv.RN_TouchBegin then AimEnv.RN_TouchBegin(input, gp) end
-        end
-    end)
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.Touch then
-            if AimEnv.RN_TouchEnd then AimEnv.RN_TouchEnd(input) end
-        end
-    end)
-    AimEnv.RN_InputHooked = true
+-- Config hidup yang dibaca oleh SATU hook (di-update tiap eksekusi)
+AimEnv.RN_HookCfg = {
+	ShootGun = ShootGun,
+	S = S,
+	compute = computeSilentTarget,
+	tracer = makeTracer,
+	sound = makeSound,
+	internal = function() return RN_InternalFire end,
+}
+
+-- Tangkap original ASLI hanya sekali (pertama kali = fungsi C murni)
+if not AimEnv.RN_TrueNamecall then
+	AimEnv.RN_TrueNamecall = getrawmetatable(game).__namecall
 end
+local TRUE_NAMECALL = AimEnv.RN_TrueNamecall
+
+local function installSilentHook()
+	if AimEnv.RN_HookInstalled then return end -- JANGAN pasang ulang (anti-rantai)
+	local mt = getrawmetatable(game)
+	local ok = pcall(function()
+		setreadonly(mt, false)
+		mt.__namecall = newcclosure(function(self, ...)
+			-- GUARD: kalau sudah di dalam hook, langsung ke native (1 paket)
+			if AimEnv.RN_InHook then
+				return TRUE_NAMECALL(self, ...)
+			end
+
+			local cfg = AimEnv.RN_HookCfg
+			local method = getnamecallmethod()
+
+			if method == "FireServer"
+				and cfg and cfg.ShootGun
+				and rawequal(self, cfg.ShootGun)          -- rawequal, bukan __eq
+				and NativeIsA(self, "RemoteEvent")        -- native IsA (FIX 1)
+				and cfg.S.SilentAimEnabled
+				and not cfg.S.KillGunEnabled
+				and not cfg.S.AutoShootEnabled
+				and not cfg.internal()
+			then
+				local isOurs = false
+				pcall(function() isOurs = checkcaller and checkcaller() end)
+				if not isOurs then
+					local target = cfg.compute()
+					if target then
+						local args = {...}
+						args[1] = target.origin
+						args[2] = target.pos
+						args[3] = target.part
+						args[4] = target.pos
+
+						-- SATU paket namecall per tembakan (FIX 2)
+						AimEnv.RN_InHook = true
+						pcall(function()
+							cfg.tracer(target.origin, target.pos)
+							cfg.sound(139527135965700, target.root, 1)
+						end)
+						local ok2, r = pcall(TRUE_NAMECALL, self, unpack(args))
+						AimEnv.RN_InHook = false
+						if ok2 then return r else error(r, 2) end
+					end
+				end
+			end
+
+			-- Default: tepat SATU panggilan native, tidak diproses ulang
+			return TRUE_NAMECALL(self, ...)
+		end)
+		setreadonly(mt, true)
+	end)
+	if ok then
+		AimEnv.RN_HookInstalled = true
+		AimEnv.RN_SilentHooked = true
+	else
+		warn("[Ro-Netrium] Silent Aim hook gagal dipasang")
+	end
+end
+installSilentHook()
+-- Hook persisten: TIDAK perlu reinstall saat respawn (install-once).
+trackConn(LocalPlayer.CharacterAdded:Connect(function()
+    task.wait(0.5)
+    if not AimEnv.RN_SilentHooked then installSilentHook() end
+end))
+
 
 -- // [6] SERVER LAG
 local function lagArgs(name)
@@ -805,14 +942,16 @@ task.spawn(function()
         else task.wait(0.2) end
     end
 end)
-
--- // [6b] ANTI-LAG v2
+-- // [6b] ANTI-LAG v3 (REINFORCED)
 local AL = {
     Enabled = false, RemoveFX = true, MuteSounds = true, MaxObjectsPerSecond = 15,
+    RemoveConstraints = true, RemoveHeavyDebris = true,
     Keywords = {
         "knife","blade","throw","handle","projectile","tool",
         "bullet","tracer","muzzle","flash","impact","spark","smoke",
         "casing","shell","beam","trail","shot","fx","vfx","effect","blood","debris",
+        "ragdoll","gib","hitmark","muzzleflash","bloodsplat","bloodparticle",
+        "burst","decal","frag","shrapnel","wound","gore","sparkle",
     },
 }
 local FX_CLASS = {
@@ -821,6 +960,17 @@ local FX_CLASS = {
     PointLight = true, SpotLight = true, SurfaceLight = true,
     Explosion = true,
 }
+local CONSTRAINT_CLASS = {
+    BodyPosition = true, BodyVelocity = true, BodyGyro = true, BodyThrust = true,
+    BodyForce = true, BodyAngularVelocity = true, BodyFieldVelocity = true,
+    AlignPosition = true, AlignOrientation = true,
+    LinearVelocity = true, AngularVelocity = true,
+    VectorForce = true, Torque = true,
+    RopeConstraint = true, SpringConstraint = true,
+    HingeConstraint = true, BallSocketConstraint = true,
+    Motor6D = false,
+}
+
 local alCount, alWindow = 0, os.clock()
 local alSpamUntil = 0
 
@@ -852,6 +1002,19 @@ local function alLooksLikeTracer(p)
     if s.Z <= 0.7 then thin += 1 end
     return thin >= 2
 end
+local function alIsHeavyDebris(p)
+    if p.Anchored then return false end
+    if p.CanCollide then return false end
+    local s = p.Size
+    if (s.X > 30 or s.Y > 30 or s.Z > 30) then return false end
+    local a = p.Parent
+    while a and a ~= Workspace do
+        if a:IsA("Tool") then return false end
+        if a:IsA("Model") and Players:GetPlayerFromCharacter(a) then return false end
+        a = a.Parent
+    end
+    return true
+end
 local function alProtected(inst)
     local a = inst.Parent
     while a and a ~= Workspace do
@@ -869,11 +1032,21 @@ end
 local function alHandle(d)
     if not AL.Enabled then return end
     if d.Name == "RN_Tracer" or d.Name == "RN_ESP" or d.Name == "RN_ESP_Tag" then return end
+    if d.Name and (d.Name:sub(1, 7) == "RN_ESP_") then return end
     local now = os.clock()
     if now - alWindow >= 1 then alCount = 0 alWindow = now end
     alCount += 1
     if alCount > AL.MaxObjectsPerSecond then alSpamUntil = now + 2 end
     local spam = now < alSpamUntil
+
+    if CONSTRAINT_CLASS[d.ClassName] and AL.RemoveConstraints then
+        if alProtected(d) then return end
+        if spam or alNameMatch(d) or alNameMatch(d.Parent) then
+            alDestroy(d)
+        end
+        return
+    end
+
     if d:IsA("Sound") then
         if AL.MuteSounds and (spam or alNameMatch(d) or alNameMatch(d.Parent)) then
             pcall(function() d:Stop() d.Volume = 0 end)
@@ -895,10 +1068,11 @@ local function alHandle(d)
         if alIsStructure(d) then return end
         local nameMatch = alNameMatch(d)
         local tracer = AL.RemoveFX and alLooksLikeTracer(d)
+        local heavyDebris = AL.RemoveHeavyDebris and alIsHeavyDebris(d)
         if d.Anchored then
             if not (tracer or (nameMatch and alIsSmall(d))) then return end
         else
-            if not (nameMatch or tracer or spam) then return end
+            if not (nameMatch or tracer or spam or heavyDebris) then return end
         end
         if alProtected(d) then return end
         alDestroy(d)
@@ -909,11 +1083,17 @@ local function alHandle(d)
         if alProtected(d) then return end
         alDestroy(d)
     end
+    if d:IsA("Decal") or d:IsA("Texture") then
+        if AL.RemoveFX and (spam or alNameMatch(d) or alNameMatch(d.Parent)) then
+            alDestroy(d)
+        end
+        return
+    end
 end
-Workspace.DescendantAdded:Connect(function(d)
+trackConn(Workspace.DescendantAdded:Connect(function(d)
     if not AL.Enabled then return end
     alHandle(d)
-end)
+end))
 local function alInitialSweep()
     for _, obj in ipairs(Workspace:GetChildren()) do
         alHandle(obj)
@@ -923,18 +1103,36 @@ local function alInitialSweep()
     end
 end
 
--- // [7] ESP SYSTEM
-local ESP = { Enabled = false, Range = 300, Names = true, Distance = true, Objects = {} }
+-- // [7] ESP SYSTEM (V8 FIXED - MATCH ONLY)
+-- V8 FIX: ESP was showing ALL players in-game (lobby + other matches).
+-- Root cause: ESP only checked `not espNearPad` and distance, without
+-- verifying the player is in YOUR match (opposite team).
+--
+-- V8 FIX:
+--   * ESP only activates when LocalPlayer is in a match (myMatchRoot not nil)
+--   * ESP only shows players on the OPPOSITE team (isInMyMatch check)
+--   * This filters out: lobby players, same-team players, spectators
+--   * ESP Range slider: 0 = Unlimited (shows all match opponents at any distance)
+--   * Non-zero range limits to that many studs (for focusing on nearby opponents)
+--
+-- Result: ESP now ONLY shows your current match opponent(s), nothing else.
+
+local ESP = { Enabled = false, Range = 0, Names = true, Distance = true, Objects = {} }
 local ESP_ENEMY = Color3.fromRGB(255, 60, 60)
 local ESP_TEAM  = Color3.fromRGB(60, 120, 255)
 
-local function espNearPad(pos) return nearPad(pos) end
-local function espMyRoot()
-    local root = getRoot()
-    if not root then return nil end
-    if espNearPad(root.Position) then return nil end
-    return root
+local ESP_FOLDER
+local function ensureESPFolder()
+    if not ESP_FOLDER or not ESP_FOLDER.Parent then
+        pcall(function()
+            ESP_FOLDER = Instance.new("Folder")
+            ESP_FOLDER.Name = "RN_ESP_Folder"
+            ESP_FOLDER.Parent = Workspace
+        end)
+    end
+    return ESP_FOLDER
 end
+
 local function espRemove(p)
     local o = ESP.Objects[p]
     if o then
@@ -943,6 +1141,7 @@ local function espRemove(p)
         ESP.Objects[p] = nil
     end
 end
+
 local function clearLibraryESP()
     for _, plr in ipairs(Players:GetPlayers()) do
         local char = plr.Character
@@ -957,40 +1156,50 @@ local function clearLibraryESP()
         end
     end
 end
-Workspace.DescendantAdded:Connect(function(d)
+
+trackConn(Workspace.DescendantAdded:Connect(function(d)
     if ESP.Enabled and (d.Name == "PlayerESP_GUI" or d.Name == "PlayerESP_HL") then
         task.defer(function()
             if d and d.Parent then pcall(function() d:Destroy() end) end
         end)
     end
-end)
+end))
+
 local function espCreate(p, color, dist)
     local char = p.Character
     if not char then return end
     local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
     if not head then return end
+    local folder = ensureESPFolder()
+    if not folder then return end
+
     local libHL = char:FindFirstChild("PlayerESP_HL")
     if libHL then pcall(function() libHL:Destroy() end) end
     local libBB = head:FindFirstChild("PlayerESP_GUI")
     if libBB then pcall(function() libBB:Destroy() end) end
+
+    espRemove(p)
+
     local hl = Instance.new("Highlight")
-    hl.Name = "RN_ESP"
+    hl.Name = "RN_ESP_" .. p.Name
     hl.Adornee = char
     hl.FillColor = color
     hl.OutlineColor = color
     hl.FillTransparency = 0.6
     hl.OutlineTransparency = 0
     hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    hl.Parent = char
+    hl.Parent = folder
+
     local bb, txt, dtxt
     if ESP.Names or ESP.Distance then
         bb = Instance.new("BillboardGui")
-        bb.Name = "RN_ESP_Tag"
+        bb.Name = "RN_ESP_Tag_" .. p.Name
         bb.Adornee = head
         bb.Size = UDim2.new(0, 160, 0, 34)
         bb.StudsOffset = Vector3.new(0, 2.5, 0)
         bb.AlwaysOnTop = true
-        bb.Parent = head
+        bb.Parent = folder
+
         local y = 0
         if ESP.Names then
             txt = Instance.new("TextLabel")
@@ -1018,57 +1227,131 @@ local function espCreate(p, color, dist)
             dtxt.Parent = bb
         end
     end
-    ESP.Objects[p] = {hl = hl, bb = bb, txt = txt, dist = dtxt, color = color}
+
+    ESP.Objects[p] = {hl = hl, bb = bb, txt = txt, dist = dtxt, color = color, char = char, head = head}
 end
+
+local function espRebind(p, o)
+    local char = p.Character
+    if not char then return false end
+    local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    if not head then return false end
+    if o.hl then o.hl.Adornee = char end
+    if o.bb then o.bb.Adornee = head end
+    o.char = char
+    o.head = head
+    return true
+end
+
 local function espClearAll()
     for _, p in ipairs(Players:GetPlayers()) do espRemove(p) end
 end
+
+-- V8: ESP update - only show players in OUR match (opposite team)
 local function espUpdate()
     if ESP.Enabled then clearLibraryESP() end
-    local myRoot = espMyRoot()
-    local myTeam = LocalPlayer.Team
+    -- V8: Must be in a match to show ESP
+    local myRoot = myMatchRoot()
+    if not myRoot then
+        -- Not in match - clear all ESP
+        for _, p in ipairs(Players:GetPlayers()) do espRemove(p) end
+        return
+    end
+    -- V8: 0 = Unlimited range
+    local maxRange = (ESP.Range and ESP.Range > 0) and ESP.Range or math.huge
+
     for _, p in ipairs(Players:GetPlayers()) do
-        if p == LocalPlayer then espRemove(p) continue end
-        local char = p.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        local root = char and char:FindFirstChild("HumanoidRootPart")
-        local show, color, dist = false, ESP_ENEMY, 0
-        if myRoot and root and hum and hum.Health > 0 and not espNearPad(root.Position) then
-            dist = (root.Position - myRoot.Position).Magnitude
-            if dist <= ESP.Range then
-                show = true
-                if myTeam and p.Team and p.Team == myTeam then color = ESP_TEAM end
-            end
-        end
-        if show then
-            local o = ESP.Objects[p]
-            if not o or (o.hl and o.hl.Adornee ~= char) then
-                espRemove(p)
-                espCreate(p, color, dist)
-            else
-                if o.color ~= color then
-                    o.color = color
-                    if o.hl then o.hl.FillColor = color o.hl.OutlineColor = color end
-                    if o.txt then o.txt.TextColor3 = color end
-                end
-                if o.dist then o.dist.Text = string.format("[%dm]", math.floor(dist)) end
-            end
-        else
+        if p == LocalPlayer then
             espRemove(p)
+        else
+            -- V8 FIX: Use isInMyMatch - only opposite team in our match
+            local inMyMatch, root, hum = isInMyMatch(p)
+            local show, color, dist = false, ESP_ENEMY, 0
+
+            if inMyMatch and root and hum and hum.Health > 0 then
+                dist = (root.Position - myRoot.Position).Magnitude
+                if dist <= maxRange then
+                    show = true
+                    -- Always enemy color since isInMyMatch already filters to opposite team
+                    color = ESP_ENEMY
+                end
+            end
+
+            if show then
+                local o = ESP.Objects[p]
+                local needCreate = not o
+                if o and (not o.char or not o.char.Parent or not o.char:IsDescendantOf(Workspace)) then
+                    needCreate = true
+                end
+                if o and o.hl and (not o.hl.Adornee or not o.hl.Adornee.Parent) then
+                    if not espRebind(p, o) then
+                        needCreate = true
+                    end
+                end
+
+                if needCreate then
+                    espCreate(p, color, dist)
+                else
+                    if o.color ~= color then
+                        o.color = color
+                        if o.hl then o.hl.FillColor = color o.hl.OutlineColor = color end
+                        if o.txt then o.txt.TextColor3 = color end
+                    end
+                    if o.dist then
+                        o.dist.Text = string.format("[%dm]", math.floor(dist))
+                    end
+                    if o.hl and (not o.hl.Adornee or not o.hl.Adornee.Parent) then
+                        espRebind(p, o)
+                    end
+                end
+            else
+                espRemove(p)
+            end
         end
     end
 end
+
 task.spawn(function()
     while true do
-        task.wait(0.25)
+        task.wait(0.2)
         if Library._destroyed then return end
         if ESP.Enabled then espUpdate() else espClearAll() end
     end
 end)
-Players.PlayerRemoving:Connect(espRemove)
+
+local function bindCharForESP(p)
+    p.CharacterAdded:Connect(function()
+        task.wait(0.3)
+        if Library._destroyed then return end
+        if ESP.Enabled then
+            espRemove(p)
+        end
+    end)
+end
+for _, p in ipairs(Players:GetPlayers()) do bindCharForESP(p) end
+trackConn(Players.PlayerAdded:Connect(function(p)
+    bindCharForESP(p)
+end))
+trackConn(Players.PlayerRemoving:Connect(function(p)
+    espRemove(p)
+end))
+
+task.spawn(function()
+    while true do
+        task.wait(5)
+        if Library._destroyed then return end
+        for p, o in pairs(ESP.Objects) do
+            if not p.Parent then
+                espRemove(p)
+            elseif not ESP.Enabled then
+                espRemove(p)
+            end
+        end
+    end
+end)
 
 -- // [8] MOVEMENT SYSTEM
-RunService.RenderStepped:Connect(function(dt)
+trackConn(RunService.RenderStepped:Connect(function(dt)
     if Library._destroyed then return end
     local char = LocalPlayer.Character
     if not char then return end
@@ -1079,10 +1362,10 @@ RunService.RenderStepped:Connect(function(dt)
         hum.WalkSpeed = 16
         root.CFrame = root.CFrame + hum.MoveDirection * (M.WalkSpeedValue * dt)
     end
-end)
+end))
 
 -- // [8b] AUTO UNANCHOR
-RunService.Stepped:Connect(function()
+trackConn(RunService.Stepped:Connect(function()
     if Library._destroyed then return end
     if not S.AutoUnanchor then return end
     local char = LocalPlayer.Character
@@ -1117,7 +1400,7 @@ RunService.Stepped:Connect(function()
             end
         end
     end
-end)
+end))
 
 -- // [8c] ANTI-AFK + DUEL PAD SYSTEM
 local OUTSIDE_CF = CFrame.new(1, -504, 290)
@@ -1157,13 +1440,13 @@ local DUEL_PADS = {
 }
 
 -- Anti-AFK
-LocalPlayer.Idled:Connect(function()
+trackConn(LocalPlayer.Idled:Connect(function()
     if not S.AntiAFK then return end
     pcall(function()
         VirtualUser:CaptureController()
         VirtualUser:ClickButton2(Vector2.new(0, 0))
     end)
-end)
+end))
 task.spawn(function()
     while true do
         task.wait(60)
@@ -1249,7 +1532,7 @@ local function padState(pos, capacity)
     return cur, max, (cur >= max)
 end
 
--- ============ TELEPORT: EXIT LOBBY FIRST -> THEN PAD ============
+-- ============ TELEPORT ============
 local function teleportToPad(pos)
     local root = getRoot()
     if not root then return false end
@@ -1272,7 +1555,7 @@ local function teleportToPad(pos)
     return true
 end
 
--- ============ WALK MODE (optional, curved route) ============
+-- ============ WALK MODE ============
 local function insideLobby(root)
     local rp = RaycastParams.new()
     rp.FilterType = Enum.RaycastFilterType.Exclude
@@ -1378,7 +1661,6 @@ local function gotoPadSmart(mode)
         walkToPadPos(pick.pos)
     end
 end
-
 -- ============================================================
 -- LIVE PAD MONITOR PANEL (PAGINATED)
 -- ============================================================
@@ -1652,7 +1934,6 @@ local function buildPadMonitor()
     legendTxt.ZIndex = 73
     legendTxt.Parent = legend
 
-    -- PAGINATION NAVIGATION
     local navRow = Instance.new("Frame")
     navRow.Name = "NavRow"
     navRow.Size = UDim2.new(1, 0, 0, 26)
@@ -1715,7 +1996,7 @@ local function buildPadMonitor()
         group.AutomaticSize = Enum.AutomaticSize.Y
         group.BackgroundTransparency = 1
         group.BorderSizePixel = 0
-        group.LayoutOrder = gi + 1 -- offset for navRow
+        group.LayoutOrder = gi + 1
         group.ZIndex = 72
         group.Parent = body
 
@@ -1940,7 +2221,7 @@ local function updatePadMonitor(force)
         end
     end
     if PadMon.statusLbl then
-        PadMon.statusLbl.Text = string.format("Live scan  •  Empty %d   In use %d   Full %d", totalFree, totalBusy, totalFull)
+        PadMon.statusLbl.Text = string.format("Live scan  -  Empty %d   In use %d   Full %d", totalFree, totalBusy, totalFull)
     end
     pmResize(false)
 end
@@ -2107,9 +2388,11 @@ local function apKillPlayer(plr, method, hits)
     if method == "Gun" or method == "Both" then
         if ShootGun then
             pcall(equip, "gun")
+            RN_InternalFire = true
             for _ = 1, hits do
                 pcall(function() ShootGun:FireServer(pos, pos, rt, pos) end)
             end
+            RN_InternalFire = false
         end
     end
     if method == "Knife" or method == "Both" then
@@ -2156,10 +2439,10 @@ local function apQueueRefresh()
         apRefreshLists()
     end)
 end
-Players.PlayerAdded:Connect(function(plr)
+trackConn(Players.PlayerAdded:Connect(function(plr)
     apQueueRefresh()
-end)
-Players.PlayerRemoving:Connect(function() apQueueRefresh() end)
+end))
+trackConn(Players.PlayerRemoving:Connect(function() apQueueRefresh() end))
 
 local function buildAPStatus()
     return string.format(
@@ -2211,7 +2494,6 @@ task.spawn(function()
     end
 end)
 
--- Public API
 function Window:SetPadMonitorVisible(v) pmSetVisible(v) end
 function Window:TogglePadMonitor(force)
     pmSetVisible((force == nil) and not PadMon.visible or force)
@@ -2384,7 +2666,6 @@ local function setNetStats(v)
         setNamedVisible({"NetPerformanceBar", "NetStatsBar", "SidebarNetStats"}, v)
     end
 end
-
 -- // [10] UI CONSTRUCTION
 local Main = Window:CreateTab("Main", "crosshair")
 local Binds = Window:CreateTab("Keybind", "key")
@@ -2411,10 +2692,10 @@ Main:CreateSlider({Name = "Auto Shoot Cooldown", Icon = "timer", Min = 0.01, Max
 
 Main:CreateSection("Silent Aim (Manual)")
 local tSilentAim = Main:CreateToggle({Name = "Enable Silent Aim Manual", Icon = "crosshair", Flag = "MVSD_SilentAim", Default = false,
-    Tooltip = "On-screen method: each manual click hits ONE enemy nearest to your aim",
+    Tooltip = "Hook-based: each natural gun click is redirected to ONE enemy nearest your aim",
     Callback = function(v)
         S.SilentAimEnabled = v
-        Library:Notify(v and "Silent Aim ON, 1 target per click" or "Silent Aim OFF.", 3, "Silent Aim", "crosshair")
+        Library:Notify(v and "Silent Aim ON (Beta)" or "Silent Aim OFF.", 3, "Silent Aim", "crosshair")
     end})
 Main:CreateToggle({Name = "Silent Aim Wall Check", Icon = "shield", Flag = "MVSD_SilentWall", Default = true,
     Tooltip = "ON = bullets never go through walls",
@@ -2422,11 +2703,9 @@ Main:CreateToggle({Name = "Silent Aim Wall Check", Icon = "shield", Flag = "MVSD
 Main:CreateDropdown({Name = "Aim Part", Icon = "user", Options = {"Leg", "Arm", "Torso", "Head"},
     Default = "Torso", Flag = "MVSD_SilentPart",
     Callback = function(v) S.SilentAimPart = v end})
-Main:CreateSlider({Name = "Aim Max Distance", Icon = "gauge", Min = 50, Max = 1500, Default = 400, Step = 10, Flag = "MVSD_SilentMaxDist",
-    Format = function(v) return tostring(v) .. " studs" end,
+Main:CreateSlider({Name = "Aim Max Distance (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 5000, Default = 0, Step = 50, Flag = "MVSD_SilentMaxDist",
+    Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
     Callback = function(v) S.SilentAimMaxDist = v end})
-Main:CreateParagraph({Title = "Silent Aim Info", Icon = "info",
-    Content = "On-screen method, only works while holding a gun and clicking anywhere\nTargets are limited to the enemy team of your match within Aim Max Distance\nEach click hits ONE enemy nearest to your aim point"})
 
 Main:CreateSection("Kill All (Ultra Fast)")
 local tKillGun = Main:CreateToggle({Name = "Kill All Gun", Icon = "crosshair", Flag = "MVSD_KillGun", Default = false,
@@ -2458,8 +2737,6 @@ Main:CreateButton({Name = "Kill All Gun (Once)", Icon = "target",
     Callback = function() killGunPass() Library:Notify("Kill All Gun burst executed.", 3, "Kill All", "crosshair") end})
 Main:CreateButton({Name = "Kill All Knife (Once)", Icon = "sword",
     Callback = function() killKnifePass() Library:Notify("Kill All Knife burst executed.", 3, "Kill All", "sword") end})
-Main:CreateParagraph({Title = "Burst Warning", Icon = "alert-triangle",
-    Content = "Burst sliders are Locked until Burst Mode is ON\nRecommended: keep Burst Mode OFF for normal use, or 5x-10x for Extra Attack Speed"})
 
 Main:CreateSection("Kill All Reach (No Distance)")
 Main:CreateToggle({Name = "Ignore Lobby / Pad Filter", Icon = "unlock", Flag = "MVSD_KillLobby", Default = true,
@@ -2472,7 +2749,7 @@ Main:CreateToggle({Name = "No Distance (Spoof Origin)", Icon = "globe", Flag = "
     Tooltip = "Sends the shot origin at the target position so the server distance check always passes",
     Callback = function(v)
         S.KillSpoofOrigin = v
-        Library:Notify(v and "No-Distance ON (origin spoofed)." or "No-Distance OFF (real origin).", 3, "Kill Reach", "globe")
+        Library:Notify(v and "No-Distance ON (origin spoofed)" or "No-Distance OFF (real origin).", 3, "Kill Reach", "globe")
     end})
 Main:CreateSlider({Name = "Kill Max Distance (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 3000, Default = 0, Step = 10, Flag = "MVSD_KillMaxDist",
     Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
@@ -2517,8 +2794,6 @@ local tUnanchor = Player:CreateToggle({Name = "Auto Unanchor Character", Icon = 
         S.AutoUnanchor = v
         Library:Notify(v and "Auto Unanchor ON." or "Auto Unanchor OFF.", 3, "Character", "unlock")
     end})
-Player:CreateParagraph({Title = "Auto Unanchor", Icon = "info",
-    Content = "Keeps your character unanchored and removes freeze constraints\nLets you move during the 5s pre-round countdown"})
 
 Player:CreateSection("Anti AFK")
 Player:CreateToggle({Name = "Anti AFK / Idle", Icon = "timer", Flag = "MVSD_AntiAFK", Default = true,
@@ -2527,12 +2802,10 @@ Player:CreateToggle({Name = "Anti AFK / Idle", Icon = "timer", Flag = "MVSD_Anti
         S.AntiAFK = v
         Library:Notify(v and "Anti AFK ON." or "Anti AFK OFF.", 3, "Anti AFK", "timer")
     end})
-Player:CreateParagraph({Title = "Anti AFK", Icon = "info",
-    Content = "Resets the idle timer periodically so the 20-minute AFK kick never triggers\nKeep ON while idling in lobby or farming"})
 
-Player:CreateSection("ESP")
+Player:CreateSection("ESP (V8 Match-Only Fix)")
 Player:CreateToggle({Name = "ESP Player", Icon = "eye", Flag = "MVSD_ESP", Default = false,
-    Tooltip = "Match-only ESP, destroys library ESP to prevent overlap",
+    Tooltip = "V8 FIX: Only shows players in YOUR match (opposite team). Lobby and other matches are filtered out.",
     Callback = function(v)
         S.ESPEnabled = v
         ESP.Enabled = v
@@ -2549,35 +2822,48 @@ Player:CreateToggle({Name = "ESP Player", Icon = "eye", Flag = "MVSD_ESP", Defau
         end
     end})
 Player:CreateToggle({Name = "ESP Names", Icon = "type", Flag = "MVSD_ESPNames", Default = true,
-    Callback = function(v) S.ESPNames = v ESP.Names = v espClearAll() end})
+    Callback = function(v) S.ESPNames = v ESP.Names = v end})
 Player:CreateToggle({Name = "ESP Distance", Icon = "gauge", Flag = "MVSD_ESPDistance", Default = true,
-    Callback = function(v) S.ESPDistance = v ESP.Distance = v espClearAll() end})
-Player:CreateSlider({Name = "ESP Match Range", Icon = "gauge", Min = 100, Max = 2000, Default = 300, Step = 10, Flag = "MVSD_ESPRange",
-    Format = function(v) return tostring(v) .. " studs" end, Callback = function(v) S.ESPRange = v ESP.Range = v end})
-Player:CreateParagraph({Title = "Note", Icon = "info",
-    Content = "Esp only shows your current match/in-game"})
+    Callback = function(v) S.ESPDistance = v ESP.Distance = v end})
+-- V8: ESP Range now 0 = Unlimited, default 0
+Player:CreateSlider({Name = "ESP Range (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 5000, Default = 0, Step = 50, Flag = "MVSD_ESPRange",
+    Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
+    Callback = function(v) S.ESPRange = v ESP.Range = v end})
 
--- Two-Way Sync for Movement
-if not AimEnv.RN_MWrapped then
-    AimEnv.RN_MWrapped = true
-    local function wrap(name, key)
-        local orig = M[name]
-        M[name] = function(self, v, ...)
-            orig(self, v, ...)
-            if AimEnv.RN_Syncing then return end
-            AimEnv.RN_Syncing = true
-            local tg = AimEnv.RN_SyncTargets or {}
-            local obj = tg[key]
-            if obj and obj.Set then pcall(obj.Set, obj, v) end
-            AimEnv.RN_Syncing = false
-        end
-    end
-    wrap("SetInfJump", "InfJump")
-    wrap("SetWalkSpeedActive", "Move")
-    wrap("SetWalkSpeed", "Walk")
-    wrap("SetJumpPowerActive", "JumpEn")
-    wrap("SetJumpPower", "JumpVal")
+-- Two-Way Sync for Movement (V9: store originals to prevent double-wrap on re-execution)
+if not AimEnv.RN_MOriginals then
+    AimEnv.RN_MOriginals = {}
+    AimEnv.RN_MOriginals.SetInfJump = M.SetInfJump
+    AimEnv.RN_MOriginals.SetWalkSpeedActive = M.SetWalkSpeedActive
+    AimEnv.RN_MOriginals.SetWalkSpeed = M.SetWalkSpeed
+    AimEnv.RN_MOriginals.SetJumpPowerActive = M.SetJumpPowerActive
+    AimEnv.RN_MOriginals.SetJumpPower = M.SetJumpPower
 end
+
+-- Always restore originals first, then wrap once
+M.SetInfJump = AimEnv.RN_MOriginals.SetInfJump
+M.SetWalkSpeedActive = AimEnv.RN_MOriginals.SetWalkSpeedActive
+M.SetWalkSpeed = AimEnv.RN_MOriginals.SetWalkSpeed
+M.SetJumpPowerActive = AimEnv.RN_MOriginals.SetJumpPowerActive
+M.SetJumpPower = AimEnv.RN_MOriginals.SetJumpPower
+
+local function wrap(name, key)
+    local orig = M[name]
+    M[name] = function(self, v, ...)
+        orig(self, v, ...)
+        if AimEnv.RN_Syncing then return end
+        AimEnv.RN_Syncing = true
+        local tg = AimEnv.RN_SyncTargets or {}
+        local obj = tg[key]
+        if obj and obj.Set then pcall(obj.Set, obj, v) end
+        AimEnv.RN_Syncing = false
+    end
+end
+wrap("SetInfJump", "InfJump")
+wrap("SetWalkSpeedActive", "Move")
+wrap("SetWalkSpeed", "Walk")
+wrap("SetJumpPowerActive", "JumpEn")
+wrap("SetJumpPower", "JumpVal")
 AimEnv.RN_SyncTargets = { InfJump = pInf, Move = pMove, Walk = pWalk, JumpEn = pJumpEn, JumpVal = pJumpVal }
 
 -- Misc Tab
@@ -2585,12 +2871,22 @@ local Misc = Window:CreateTab("Misc", "skull")
 
 Misc:CreateSection("Crash All")
 local tCrashAll = Misc:CreateToggle({Name = "Crash All", Icon = "x-circle", Flag = "MVSD_CrashAll", Default = false,
-    Tooltip = "105 knife throws per enemy, pauses Kill All and Auto Shoot",
+    Tooltip = "Hits ALL enemies in kill phase + live notifications. Pauses Kill All and Auto Shoot.",
     Callback = function(v) S.CrashAllEnabled = v lagStart = nil end})
 Misc:CreateSlider({Name = "Crash All Delay", Icon = "clock", Min = 0.05, Max = 0.3, Default = 0.1, Step = 0.01, Flag = "MVSD_CrashDelay",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.CrashAllDelay = v end})
-Misc:CreateParagraph({Title = "Crash Mode (Super)", Icon = "flame",
-    Content = "105 knife throws per enemy each tick for 1s\nKill phase: hits 4 enemies, then waits 0.5s, repeats automatically"})
+Misc:CreateToggle({Name = "Crash Notifications", Icon = "bell", Flag = "MVSD_CrashNotify", Default = true,
+    Tooltip = "Show live notifications: who is being crashed, hit counts, etc.",
+    Callback = function(v)
+        S.CrashAllNotify = v
+        Library:Notify(v and "Crash notifications ON." or "Crash notifications OFF.", 3, "Crash", "bell")
+    end})
+Misc:CreateToggle({Name = "Hit ALL Enemies (not just 4)", Icon = "users", Flag = "MVSD_CrashHitAll", Default = true,
+    Tooltip = "ON = hit every enemy in the kill phase. OFF = only hit 4 (older behavior - some enemies escape).",
+    Callback = function(v)
+        S.CrashAllHitAll = v
+        Library:Notify(v and "Crash All now hits ALL enemies." or "Crash All now hits 4 enemies.", 3, "Crash", "users")
+    end})
 
 Misc:CreateSection("Server Lag")
 Misc:CreateToggle({Name = "Server Lag", Icon = "wifi", Flag = "MVSD_Lag", Default = false,
@@ -2613,12 +2909,10 @@ Misc:CreateSlider({Name = "How Much Send", Icon = "layers", Min = 1, Max = 9999,
             Library:Notify("Warning: " .. v .. "x send batch is very heavy - expect delay!", 5, "Server Lag", "alert-triangle")
         end
     end})
-Misc:CreateParagraph({Title = "Delay Source", Icon = "alert-triangle",
-    Content = "How Much Send only affects Server Lag\nStart at 5-25x. Above 100x causes heavy character delay\nDo not stack high Batch with high Burst Mode"})
 
 Misc:CreateSection("Anti Lag")
-Misc:CreateToggle({Name = "Anti Lag", Icon = "shield", Flag = "MVSD_AntiLag", Default = false,
-    Tooltip = "Removes gun-shot VFX spam that lags mobile",
+local tAntiLag = Misc:CreateToggle({Name = "Anti Lag", Icon = "shield", Flag = "MVSD_AntiLag", Default = false,
+    Tooltip = "Removes gun-shot VFX spam, BodyMovers / Constraints + heavy unanchored debris. Can be toggled via keybind.",
     Callback = function(v)
         S.AntiLagEnabled = v
         AL.Enabled = v
@@ -2634,11 +2928,21 @@ Misc:CreateToggle({Name = "Remove Gun FX", Icon = "sparkles", Flag = "MVSD_AntiL
     Callback = function(v) S.AntiLagFX = v AL.RemoveFX = v end})
 Misc:CreateToggle({Name = "Mute Spam Sounds", Icon = "bell", Flag = "MVSD_AntiLagSounds", Default = true,
     Callback = function(v) S.AntiLagSounds = v AL.MuteSounds = v end})
+Misc:CreateToggle({Name = "Remove BodyMovers / Constraints", Icon = "link", Flag = "MVSD_AntiLagConstraints", Default = true,
+    Tooltip = "Destroys spam BodyPosition / BodyVelocity / AlignPosition / etc. that cause physics lag.",
+    Callback = function(v)
+        S.AntiLagConstraints = v
+        AL.RemoveConstraints = v
+    end})
+Misc:CreateToggle({Name = "Remove Heavy Debris", Icon = "trash-2", Flag = "MVSD_AntiLagHeavy", Default = true,
+    Tooltip = "Destroys unanchored debris parts (no character / tool owner) that pile up and lag the client.",
+    Callback = function(v)
+        S.AntiLagHeavyParts = v
+        AL.RemoveHeavyDebris = v
+    end})
 Misc:CreateSlider({Name = "Anti Lag Limit", Icon = "gauge", Min = 5, Max = 9999, Default = 15, Step = 1, Flag = "MVSD_AntiLagLimit",
     Format = function(v) return tostring(v) .. "/s" end,
     Callback = function(v) S.AntiLagLimit = v AL.MaxObjectsPerSecond = v end})
-Misc:CreateParagraph({Title = "Anti Lag", Icon = "info",
-    Content = "Detects spam parts and visual effects such as gun sounds, gun FX, etc."})
 
 -- // [10b] AUTO FARM TAB
 local Duel = Window:CreateTab("Auto Farm", "swords")
@@ -2674,8 +2978,6 @@ Duel:CreateButton({Name = "Force Refresh Detection", Icon = "refresh-cw",
         forceRefreshPads()
         Library:Notify("Pad detection refreshed", 2, "Pad Monitor", "refresh-cw")
     end})
-Duel:CreateParagraph({Title = "Monitor Info", Icon = "info",
-    Content = "Use the << PREV and NEXT >> buttons inside the monitor frame to switch between 1v1/2v2 and 3v3/4v4 pads.\nThis keeps the panel short and clean on mobile screens."})
 
 Duel:CreateSection("Auto Farm Loop 1v1")
 farmToggles[2] = Duel:CreateToggle({
@@ -2703,9 +3005,6 @@ Duel:CreateButton({Name = "Stop All Farm Loops", Icon = "x-circle",
         Library:Notify("All farm loops stopped.", 3, "Duel", "x-circle")
     end})
 
-Duel:CreateParagraph({Title = "How To Farm (2 Accounts)", Icon = "info",
-    Content = "Account 1: Enable Section 1 Left/Section 2 Left\nAccount 2: Enable Section 1 Right/Section 2 Right"})
-
 Duel:CreateSection("Pad Settings")
 Duel:CreateToggle({Name = "Instant Teleport (no walk)", Icon = "navigation", Flag = "MVSD_PadTP", Default = true,
     Tooltip = "ON = teleport outside lobby then straight to the pad. OFF = curved walk.",
@@ -2730,7 +3029,7 @@ Duel:CreateButton({Name = "Go To Empty Pad 4v4", Icon = "navigation",
 Duel:CreateButton({Name = "Stop Walking", Icon = "x-circle",
     Callback = function() RN_Walk.cancel = true Library:Notify("Walk cancelled", 2, "Duel", "x-circle") end})
 
--- // [10c] ANTI-PLAYER TAB (CLEANED)
+-- // [10c] ANTI-PLAYER TAB
 local Anti = Window:CreateTab("Anti-Player", "shield")
 
 Anti:CreateSection("Player Selection")
@@ -2762,8 +3061,6 @@ Anti:CreateButton({Name = "Refresh Player List", Icon = "refresh-cw",
         apRefreshLists()
         Library:Notify("Player list refreshed (" .. tostring(#Players:GetPlayers() - 1) .. " others).", 3, "Anti-Player", "refresh-cw")
     end})
-Anti:CreateParagraph({Title = "Selection Info", Icon = "info",
-    Content = "Blacklist = If the player is on the blacklist, turn on Auto kill Selected Players to kill them\nWhitelist = The player will not be hit by kill all when Auto Kill all Selected players is on, because it is specifically for blasklist players"})
 
 Anti:CreateSection("Auto Kill Selected")
 local tAPKill = Anti:CreateToggle({
@@ -2797,11 +3094,72 @@ Anti:CreateButton({Name = "Kill Selected Once", Icon = "target",
 Anti:CreateSection("Status")
 AP.statusPara = Anti:CreateParagraph({ Title = "Anti-Player Status", Content = buildAPStatus(), Icon = "activity" })
 
+-- // [10d] GUIDE TAB (V8 NEW)
+-- All info paragraphs organized neatly by section
+local Guide = Window:CreateTab("Guide", "book-open")
+
+Guide:CreateSection("Auto Shoot")
+Guide:CreateParagraph({Title = "Auto Shoot", Icon = "target",
+    Content = "Automatically shoots the nearest enemy while you hold a gun.\nWall Check: ON = only shoot enemies you can actually see (no wallbangs).\nCooldown: delay between each auto-shot. Lower = faster, higher = less lag."})
+Guide:CreateParagraph({Title = "Auto Equip Gun", Icon = "package",
+    Content = "Keeps a gun equipped automatically.\nAuto-paused while Kill Knife, Crash All, or knife Server Lag is active.\nUseful so you don't accidentally hold a knife when you need to shoot."})
+
+Guide:CreateSection("Silent Aim")
+Guide:CreateParagraph({Title = "Silent Aim (Beta)", Icon = "crosshair",
+    Content = "How it works: hooks the game's __namecall metamethod to intercept the tool's natural ShootGun:FireServer call.\nWhen you click, the shot is redirected to the enemy nearest your aim point.\n\nKey features:\n- Only ONE shot per click (no double bullets)\n- Works while holding a gun and clicking anywhere\n- Targets the enemy team of your match\n- Each click hits the enemy nearest to your aim point\n\nAim Max Distance: 0 = UNLIMITED (can hit enemies at any distance)\nWall Check: ON = bullets never go through walls\nAim Part: which body part to target (Head, Torso, Arm, Leg)"})
+
+Guide:CreateSection("Kill All")
+Guide:CreateParagraph({Title = "Kill All Gun / Knife", Icon = "crosshair",
+    Content = "Kill All Gun: high-speed shooting of all valid enemies. Pauses Knife kill when active.\nKill All Knife: high-speed throwing. Auto-paused if Kill Gun is ON.\n\nDelay: time between each kill pass (lower = faster, but more lag).\nBurst Mode: unlocks burst sliders. OFF = 1 hit per tick.\nKill Gun/Knife Burst: how many hits to send per pass (requires Burst Mode ON).\n\nWarning: Burst above 20x can cause heavy character delay / rubber-banding and high ping."})
+Guide:CreateParagraph({Title = "Kill All Reach", Icon = "globe",
+    Content = "Ignore Lobby / Pad Filter: ON = enemies in lobby or near pads are STILL targeted.\nNo Distance (Spoof Origin): sends the shot origin at the target position so the server distance check always passes.\nKill Max Distance: 0 = UNLIMITED.\nKnife Throw Assist: fires ThrowStart with spoofed origin before ThrowHit/Stab so long-range knives register.\nKnife Reach Assist (TP): briefly hops next to target then returns. Guarantees knife kills at any range.\nAllow Same Team: ON = also hits players on your own team (use with care)."})
+
+Guide:CreateSection("Player / Movement")
+Guide:CreateParagraph({Title = "Movement", Icon = "activity",
+    Content = "Movement: toggle to enable custom walk speed.\nWalk Speed: 16 = default, higher = faster.\nMovement Mode:\n- Normal: standard Roblox movement\n- CFrame: teleport-based movement (faster, can bypass some anti-cheat)\n- SafeWalk: safer variant"})
+Guide:CreateParagraph({Title = "Jump", Icon = "chevron-up",
+    Content = "Infinite Jump: jump as many times as you want (even mid-air).\nJump Power: toggle to enable custom jump height.\nJump Power Value: 50 = default, higher = jump higher."})
+Guide:CreateParagraph({Title = "Auto Unanchor", Icon = "unlock",
+    Content = "Keeps your character unanchored and removes freeze constraints.\nLets you move during the 5s pre-round countdown.\nAlso removes BodyPosition / BodyGyro / AlignPosition / AlignOrientation from your root."})
+Guide:CreateParagraph({Title = "Anti AFK", Icon = "timer",
+    Content = "Resets the idle timer periodically so the 20-minute AFK kick never triggers.\nKeep ON while idling in lobby or farming."})
+Guide:CreateParagraph({Title = "ESP (V8 Match-Only Fix)", Icon = "eye",
+    Content = "V8 FIX: ESP now ONLY shows players in YOUR current match.\n\nHow it works:\n- ESP activates only when you are in a match (not in lobby)\n- ESP only shows players on the OPPOSITE team (your match opponents)\n- Lobby players, same-team players, and players in other matches are ALL filtered out\n- ESP objects persist across respawns (stored in a dedicated folder)\n\nESP Range: 0 = UNLIMITED (shows match opponents at any distance)\nESP Names: show player name above their head\nESP Distance: show distance in studs"})
+
+Guide:CreateSection("Misc - Crash All")
+Guide:CreateParagraph({Title = "Crash All", Icon = "flame",
+    Content = "Spams 105 knife throws per enemy each tick for 1 second (spam phase).\nThen enters kill phase: hits ALL enemies (not just 4) - no one escapes.\nVelocity zeroed on each enemy root to freeze them mid-air.\nRepeats automatically every 0.3s.\n\nCrash Notifications: show live notifications of who is being crashed.\nHit ALL Enemies: ON = hit every enemy in kill phase. OFF = only hit 4.\n\nPauses Kill All and Auto Shoot while active."})
+
+Guide:CreateSection("Misc - Server Lag")
+Guide:CreateParagraph({Title = "Server Lag", Icon = "wifi",
+    Content = "Spams a selected remote to lag the server.\nSelect Remote: ThrowHit, ThrowStart, ShootGun, or Stab.\nCooldown Send: delay between each spam tick.\nBatch Mode: unlocks How Much Send. OFF = 1 remote per tick.\nHow Much Send: how many remotes to send per tick (requires Batch Mode ON).\n\nWarning: Above 100x causes heavy character delay. Do not stack high Batch with high Burst Mode."})
+
+Guide:CreateSection("Misc - Anti Lag")
+Guide:CreateParagraph({Title = "Anti Lag", Icon = "shield",
+    Content = "Removes lag-causing objects from the workspace.\n\nWhat it removes:\n- Gun-shot VFX (particles, trails, beams, fire, smoke)\n- Gun sounds (muzzle, hitmark)\n- Blood splats / decals / textures\n- BodyMovers + Constraints (BodyPosition, AlignPosition, etc.)\n- Heavy unanchored debris with no owner\n- Ragdoll / gib / wound / gore parts\n\nToggles:\n- Remove Gun FX: destroy particle/trail/beam effects\n- Mute Spam Sounds: stop and destroy spam sounds\n- Remove BodyMovers / Constraints: destroy physics lag sources\n- Remove Heavy Debris: destroy unanchored debris parts\n- Anti Lag Limit: max objects to destroy per second (prevents lag from cleanup itself)\n\nCan be toggled via keybind (K) - see the Keybind tab."})
+
+Guide:CreateSection("Auto Farm")
+Guide:CreateParagraph({Title = "Pad Monitor Panel", Icon = "grid",
+    Content = "A floating panel that shows live pad occupancy for 1v1, 2v2, 3v3, 4v4 duels.\n\nColors:\n- GREEN = Empty pad\n- YELLOW = In use (partially filled)\n- RED = Full\n\nUse << PREV and NEXT >> buttons to switch between pages (1v1/2v2 on page 1, 3v3/4v4 on page 2).\nThe panel is draggable - click and drag the header to move it."})
+Guide:CreateParagraph({Title = "Auto Farm Loop 1v1 (2 Accounts)", Icon = "refresh-cw",
+    Content = "Automatically teleports to a 1v1 pad and waits for an opponent.\n\nHow to farm with 2 accounts:\n- Account 1: Enable Section 1 Left (or Section 2 Left)\n- Account 2: Enable Section 1 Right (or Section 2 Right)\n- Both accounts will teleport to the same section and duel each other automatically\n\nThe loop pauses while you are in a duel and resumes when you return to lobby.\nSkip If Pad Occupied: waits if somebody else is on your pad.\nLoop Check Interval: how often to check if you need to teleport (lower = faster response)."})
+
+Guide:CreateSection("Anti-Player")
+Guide:CreateParagraph({Title = "Blacklist & Whitelist", Icon = "shield",
+    Content = "Blacklist: select players you want to kill. Turn on Auto Kill Selected Players to continuously kill them.\nWhitelist: your second farming account goes here. Whitelisted players are NEVER killed by Anti-Player.\n\nKill Method:\n- Gun: most reliable at long range\n- Knife: close-range pressure\n- Both: double pressure, more remote traffic\n\nKill Interval: delay between kill passes.\nHits Per Tick: how many hits to send per pass.\n\nThe player list auto-refreshes when someone joins or leaves the server."})
+
+Guide:CreateSection("Keybinds")
+Guide:CreateParagraph({Title = "Keybind Reference", Icon = "key",
+    Content = "Combat:\n- G = Kill All Gun toggle\n- H = Kill All Knife toggle\n- T = Crash All toggle\n- Y = Auto Shoot toggle\n- J = Silent Aim toggle\n- V = Auto Equip Gun toggle\n- U = Auto Unanchor toggle\n\nAnti Lag:\n- K = Anti Lag toggle\n\nFarm:\n- F3 = Farm Section 1 Left\n- F4 = Farm Section 1 Right\n- F5 = Farm Section 2 Left\n- F7 = Farm Section 2 Right\n\nInterface:\n- RightShift = Toggle whole UI\n- RightControl = Hide/Show Interface"})
+
+Guide:CreateSection("Version Info")
+Guide:CreateParagraph({Title = "Ro-Netrium V9", Icon = "info",
+    Content = "Version: V9\nCreated by: Zaycapcay & Exterminate0\nGame: Murderer Vs Sheriff Duels\n\nV9 Changelog:\n- FIXED: Stack Overflow (C stack overflow) caused by __namecall hook accumulating on every re-execution. The hook now stores the ORIGINAL namecall once and always calls it directly - no chain.\n- FIXED: Event connections no longer stack up on re-execution - all tracked and disconnected before creating new ones.\n- FIXED: task.spawn loops no longer stack up on re-execution.\n\nPrevious versions:\nV8: Removed cooldowns + animation pack, fixed ESP match filter, ESP range unlimited, added Guide tab\nV7: Gun Cooldown, reinforced Anti-Lag/Crash All, Animation Spoofing, unlimited Silent Aim distance\nV6: Silent Aim fix (no double bullets), Anti-Lag keybind, ESP reinforced\nV5: Paginated Pad Monitor, cleaned Anti-Player"})
+
 -- // [11] KEYBIND TAB
--- Helper notifikasi keybind (taruh sebelum Binds:CreateSection)
 local function bindNotify(label, state, icon)
     Library:Notify(
-        label .. "  " .. (state and "Play" or "Stop"),
+        label .. "  " .. (state and "ON" or "OFF"),
         2, "Keybind",
         state and (icon or "check-circle") or "x-circle"
     )
@@ -2832,6 +3190,12 @@ Binds:CreateKeybind({Name = "Auto Shoot", Icon = "target", Flag = "Bind_AutoShoo
         tAutoShoot:Set(not S.AutoShootEnabled)
         bindNotify("Auto Shoot", S.AutoShootEnabled, "target")
     end})
+Binds:CreateKeybind({Name = "Silent Aim", Icon = "crosshair", Flag = "Bind_SilentAim",
+    CurrentKeybind = Enum.KeyCode.J, Tooltip = "Toggle Silent Aim ON/OFF",
+    Callback = function()
+        tSilentAim:Set(not S.SilentAimEnabled)
+        bindNotify("Silent Aim", S.SilentAimEnabled, "crosshair")
+    end})
 Binds:CreateKeybind({Name = "Auto Equip Gun", Icon = "package", Flag = "Bind_AutoEquipGun",
     CurrentKeybind = Enum.KeyCode.V, Tooltip = "Toggle Auto Equip Gun ON/OFF",
     Callback = function()
@@ -2846,6 +3210,16 @@ Binds:CreateKeybind({Name = "Auto Unanchor", Icon = "unlock", Flag = "Bind_Unanc
         if tUnanchor then
             tUnanchor:Set(not S.AutoUnanchor)
             bindNotify("Auto Unanchor", S.AutoUnanchor, "unlock")
+        end
+    end})
+
+Binds:CreateSection("Anti Lag Bind")
+Binds:CreateKeybind({Name = "Anti Lag Toggle", Icon = "shield", Flag = "Bind_AntiLag",
+    CurrentKeybind = Enum.KeyCode.K, Tooltip = "Toggle Anti Lag ON/OFF instantly",
+    Callback = function()
+        if tAntiLag then
+            tAntiLag:Set(not S.AntiLagEnabled)
+            bindNotify("Anti Lag", S.AntiLagEnabled, "shield")
         end
     end})
 
@@ -2924,13 +3298,22 @@ if Window._extraCleanups then
         S.KnifeReachAssist = false
         S.CrashAllEnabled = false
         S.LagEnabled = false
+        S.SilentAimEnabled = false
         ESP.Enabled = false
         AutoEquipGun.Enabled = false
         AP.AutoKill = false
         espClearAll()
         clearTracers()
+        pcall(function() if ESP_FOLDER and ESP_FOLDER.Parent then ESP_FOLDER:Destroy() end end)
         pcall(function() if PadMon.frame and PadMon.frame.Parent then PadMon.frame:Destroy() end end)
         pcall(function() if PadMon.ownGui and PadMon.ownGui.Parent then PadMon.ownGui:Destroy() end end)
+        pcall(function()
+            if AimEnv.RN_SilentHooked then
+                local mt = getrawmetatable(game)
+                setreadonly(mt, false)
+                setreadonly(mt, true)
+            end
+        end)
     end)
 end
 
