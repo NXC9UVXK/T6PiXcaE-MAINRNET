@@ -1,8 +1,5 @@
---[[ Ro-netrium Hub - Survive Area 51 V3.3 ]]
+--[[ Ro-netrium Hub - Survive Area 51 V3.4 ]]
 --[[ Powered by Ro-Netrium Library V5.9.1 ]]
---[[ Kill-Aura & Auto Farm = ORIGINAL KGuestCheatsJ method ]]
---[[ Gun Mods = DROPDOWN ONLY (no individual buttons) ]]
---[[ PART 1/2 — COMBINE WITH PART 2/2 INTO ONE SCRIPT, THEN EXECUTE ]]
 
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
@@ -305,6 +302,69 @@ LoopToggle(MainTab, "Bypass Anti-Cheat 2 (Legacy)", "shield", "BypassAC2",
         fireTouch(ensureBypassPart())
     end)
 
+--// [V3.4] SAFE RESPAWN ROUTE - TweenService smooth route (anti-cheat safe)
+--// After death/reset the character checks in smoothly: first tween to
+--// (624, 1149, 750), then down to (624, 982, 750). No instant teleports.
+local TweenService = game:GetService("TweenService")
+local RESPAWN_WAYPOINTS = {
+    CFrame.new(624, 1149, 750),
+    CFrame.new(624, 982, 750),
+}
+local safeRespawnConn = nil
+local safeRespawnBusy = false
+
+local function tweenCharacterTo(char, goal, duration)
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false end
+    local tween = TweenService:Create(
+        hrp,
+        TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+        { CFrame = goal }
+    )
+    tween:Play()
+    tween.Completed:Wait()
+    return true
+end
+
+local function playSafeRespawnRoute(char)
+    if safeRespawnBusy then return end
+    safeRespawnBusy = true
+    task.spawn(function()
+        local hrp = char:WaitForChild("HumanoidRootPart", 10)
+        if hrp then
+            task.wait(0.35) -- let the character fully load first (safe check)
+            for _, wp in ipairs(RESPAWN_WAYPOINTS) do
+                if not Library.Flags.SafeRespawn or Library._destroyed then break end
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if not hum or hum.Health <= 0 then break end
+                tweenCharacterTo(char, wp, 3)
+            end
+        end
+        safeRespawnBusy = false
+    end)
+end
+
+local function connectSafeRespawn()
+    if safeRespawnConn then return end
+    safeRespawnConn = LocalPlayer.CharacterAdded:Connect(playSafeRespawnRoute)
+end
+
+local function disconnectSafeRespawn()
+    if safeRespawnConn then safeRespawnConn:Disconnect() safeRespawnConn = nil end
+end
+
+MainTab:CreateToggle({
+    Name = "Safe Respawn Route (Tween)", Icon = "map-pin", Flag = "SafeRespawn", Default = true,
+    Tooltip = "On respawn (after death/reset): smooth TweenService route to (624, 1149, 750) then (624, 982, 750). Anti-cheat safe - no instant teleports.",
+    Callback = function(v)
+        if v then connectSafeRespawn() else disconnectSafeRespawn() end
+    end,
+})
+-- hook the default (ON) state even if the library does not fire callbacks for defaults
+if Library.Flags == nil or Library.Flags.SafeRespawn == nil or Library.Flags.SafeRespawn == true then
+    connectSafeRespawn()
+end
+
 MainTab:CreateSection("Visuals")
 
 MainTab:CreateButton({
@@ -336,6 +396,407 @@ MainTab:CreateButton({
 })
 
 --// ==========================================================
+--// ==========================================================
+--// [V3.4] PORTAL / EVENT MONITOR PANEL (own quick-bar style panel)
+--// ==========================================================
+MainTab:CreateSection("Portal / Event Monitor")
+
+--// Event cycle: portal maps appear in Workspace while their event runs and are
+--// removed when it ends. Random events (Blackout / AllDoorsOpen / CultistSiren)
+--// can be SKIPPED by the game - the next portal then spawns directly, so those
+--// spots always have 2 predictions (RandomEvent OR the next portal).
+local EVENT_CYCLE = {
+    { name = "Castle",           kind = "Portal",      gun = "Scarecrow's Skull", markers = { { nil, "Castle" } } },
+    { name = "DeadGround",       kind = "Portal",      gun = "LXD",               markers = { { nil, "DeadGround" } } },
+    { name = "Blackout",         kind = "RandomEvent", gun = "-",                 markers = { { "RandomEvent", "Blackout" } } },
+    { name = "NightCity",        kind = "Portal",      gun = "Corrupted Rifle",   markers = { { nil, "NightCity" } } },
+    { name = "AllDoorsOpen",     kind = "RandomEvent", gun = "-",                 markers = { { "RandomEvent", "AllDoorsOpen" } } },
+    { name = "CyberLand",        kind = "Portal",      gun = "Mech O' Matic",     markers = { { nil, "CyberLand" } } },
+    { name = "MazeWorld",        kind = "Portal",      gun = "Dual LX3",          markers = { { nil, "MazeWorld" } } },
+    { name = "Cultist",          kind = "RandomEvent", gun = "-",                      markers = { { "RandomEvent", "CultistSiren" }, { nil, "Cultist" } } },
+    { name = "CorruptedZone",    kind = "Portal",      gun = "RGB",               markers = { { nil, "CorruptedZone" }, { nil, "CorruptedZone" } } },
+}
+
+local UserInputService = game:GetService("UserInputService")
+
+local epState = { seqPos = nil, activeIdx = nil, activeKey = nil, activeName = nil, activeSince = nil, lastEnded = nil }
+local epSeen, epHistory = {}, {}
+
+local function epMarkerPresent(slot)
+    for _, m in ipairs(slot.markers) do
+        local container = Workspace
+        if m[1] then container = Workspace:FindFirstChild(m[1]) end
+        if container and container:FindFirstChild(m[2]) then return true end
+    end
+    return false
+end
+
+local function epResolveIdx(key)
+    local n = #EVENT_CYCLE
+    if epState.seqPos then
+        for step = 1, n do
+            local i = ((epState.seqPos + step - 1) % n) + 1
+            if EVENT_CYCLE[i].markers[1][2] == key then return i end
+        end
+    end
+    for i, slot in ipairs(EVENT_CYCLE) do
+        if slot.markers[1][2] == key then return i end
+    end
+    return nil
+end
+
+local function epFmt(sec)
+    sec = math.max(0, math.floor(sec))
+    if sec >= 60 then
+        return string.format("%dm %02ds", math.floor(sec / 60), sec % 60)
+    end
+    return sec .. "s"
+end
+
+local function epAvgDuration(name)
+    local h = epHistory[name]
+    if not h or #h == 0 then return nil end
+    local sum = 0
+    for _, d in ipairs(h) do sum += d end
+    return sum / #h
+end
+
+local function epScan()
+    local now = os.clock()
+    local present = {}
+    for _, slot in ipairs(EVENT_CYCLE) do
+        local key = slot.markers[1][2]
+        if present[key] == nil then present[key] = epMarkerPresent(slot) end
+        if present[key] then
+            if epSeen[key] == nil then epSeen[key] = now end
+        else
+            epSeen[key] = nil
+        end
+    end
+    -- active marker = the most recently seen one (random events win ties)
+    local activeKey, bestSeen = nil, -1
+    for _, slot in ipairs(EVENT_CYCLE) do
+        local key = slot.markers[1][2]
+        if epSeen[key] then
+            local seen = epSeen[key] + (slot.kind == "RandomEvent" and 0.001 or 0)
+            if seen > bestSeen then activeKey, bestSeen = key, seen end
+        end
+    end
+    if epState.activeKey ~= activeKey then
+        if epState.activeKey then
+            -- remember how long the previous event lasted (used for estimates)
+            local dur = now - (epState.activeSince or now)
+            local h = epHistory[epState.activeName] or {}
+            table.insert(h, dur)
+            if #h > 4 then table.remove(h, 1) end
+            epHistory[epState.activeName] = h
+            epState.lastEnded = now
+            epState.seqPos = epState.activeIdx
+        end
+        epState.activeKey = activeKey
+        epState.activeIdx = activeKey and epResolveIdx(activeKey) or nil
+        epState.activeName = epState.activeIdx and EVENT_CYCLE[epState.activeIdx].name or nil
+        epState.activeSince = activeKey and epSeen[activeKey] or nil
+        if epState.activeIdx then epState.seqPos = epState.activeIdx end
+    end
+end
+
+local function epPredictNext()
+    local from = epState.activeIdx or epState.seqPos
+    if not from then return nil end
+    local n = #EVENT_CYCLE
+    local first = (from % n) + 1
+    local out = { first }
+    if EVENT_CYCLE[first].kind == "RandomEvent" then
+        table.insert(out, (first % n) + 1)
+    end
+    return out
+end
+
+--// best-effort: read the game's own event countdown from PlayerGui labels
+local EP_TIMER_KEYWORDS = { "event", "portal", "next", "boss", "map", "wave", "RandomEvent" }
+local function epScanGameTimer()
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not pg then return nil end
+    local best, bestScore = nil, 0
+    for _, gui in ipairs(pg:GetChildren()) do
+        if gui:IsA("ScreenGui") then
+            for _, d in ipairs(gui:GetDescendants()) do
+                if d:IsA("TextLabel") and type(d.Text) == "string" then
+                    local t = d.Text
+                    if #t > 0 and #t < 60
+                        and (t:find("%d+:%d%d") or t:find("%d+%s*[Ss]ec") or t:find("%d+%s*[Mm]in")) then
+                        local lower = string.lower(t)
+                        local score = 1
+                        for _, kw in ipairs(EP_TIMER_KEYWORDS) do
+                            if lower:find(kw, 1, true) then score += 2 break end
+                        end
+                        if score > bestScore then best, bestScore = t, score end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+--// panel GUI (drag it anywhere via the title bar)
+local eventPanelGui = nil
+local epCurName, epCurGun, epCurType, epCurStatus
+local epNextName, epNextGun, epNextType, epNextIn
+local epCloseBtn, epRefreshBtn, epDragConn
+
+do
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        local old = pg:FindFirstChild("RN51_EventPanel")
+        if old then old:Destroy() end
+    end
+
+    eventPanelGui = Instance.new("ScreenGui")
+    eventPanelGui.Name = "RN51_EventPanel"
+    eventPanelGui.ResetOnSpawn = false
+    eventPanelGui.DisplayOrder = 999
+    eventPanelGui.Enabled = true
+
+    local panel = Instance.new("Frame")
+    panel.Name = "Panel"
+    panel.Size = UDim2.new(0, 270, 0, 252)
+    panel.Position = UDim2.new(1, -285, 0.5, -126)
+    panel.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+    panel.BorderSizePixel = 0
+    panel.Active = true
+    panel.Parent = eventPanelGui
+    Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 8)
+    local panelStroke = Instance.new("UIStroke", panel)
+    panelStroke.Color = Color3.fromRGB(70, 70, 80)
+    panelStroke.Thickness = 1
+
+    local titleBar = Instance.new("Frame")
+    titleBar.Name = "TitleBar"
+    titleBar.Size = UDim2.new(1, 0, 0, 32)
+    titleBar.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
+    titleBar.BorderSizePixel = 0
+    titleBar.Parent = panel
+    Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 8)
+
+    local panelTitle = Instance.new("TextLabel")
+    panelTitle.Size = UDim2.new(1, -50, 0, 15)
+    panelTitle.Position = UDim2.new(0, 10, 0, 3)
+    panelTitle.BackgroundTransparency = 1
+    panelTitle.Text = "EVENT MONITOR"
+    panelTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+    panelTitle.Font = Enum.Font.GothamBold
+    panelTitle.TextSize = 13
+    panelTitle.TextXAlignment = Enum.TextXAlignment.Left
+    panelTitle.Parent = titleBar
+
+    local panelSub = Instance.new("TextLabel")
+    panelSub.Size = UDim2.new(1, -50, 0, 12)
+    panelSub.Position = UDim2.new(0, 10, 0, 17)
+    panelSub.BackgroundTransparency = 1
+    panelSub.Text = "Survive Area 51 | Portal Prediction"
+    panelSub.TextColor3 = Color3.fromRGB(140, 140, 148)
+    panelSub.Font = Enum.Font.Gotham
+    panelSub.TextSize = 10
+    panelSub.TextXAlignment = Enum.TextXAlignment.Left
+    panelSub.Parent = titleBar
+
+    epCloseBtn = Instance.new("TextButton")
+    epCloseBtn.Size = UDim2.new(0, 24, 0, 24)
+    epCloseBtn.Position = UDim2.new(1, -28, 0, 4)
+    epCloseBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
+    epCloseBtn.Text = "X"
+    epCloseBtn.TextColor3 = Color3.fromRGB(255, 120, 120)
+    epCloseBtn.Font = Enum.Font.GothamBold
+    epCloseBtn.TextSize = 12
+    epCloseBtn.BorderSizePixel = 0
+    epCloseBtn.Parent = titleBar
+    Instance.new("UICorner", epCloseBtn).CornerRadius = UDim.new(0, 6)
+
+    local function epSectionHeader(y, text, color)
+        local h = Instance.new("TextLabel")
+        h.Size = UDim2.new(1, -20, 0, 14)
+        h.Position = UDim2.new(0, 10, 0, y)
+        h.BackgroundTransparency = 1
+        h.Text = text
+        h.TextColor3 = color
+        h.Font = Enum.Font.GothamBold
+        h.TextSize = 11
+        h.TextXAlignment = Enum.TextXAlignment.Left
+        h.Parent = panel
+    end
+
+    local function epRow(y, keyText)
+        local k = Instance.new("TextLabel")
+        k.Size = UDim2.new(0, 58, 0, 14)
+        k.Position = UDim2.new(0, 10, 0, y)
+        k.BackgroundTransparency = 1
+        k.Text = keyText
+        k.TextColor3 = Color3.fromRGB(150, 150, 158)
+        k.Font = Enum.Font.Gotham
+        k.TextSize = 11
+        k.TextXAlignment = Enum.TextXAlignment.Left
+        k.Parent = panel
+        local v = Instance.new("TextLabel")
+        v.Size = UDim2.new(1, -84, 0, 14)
+        v.Position = UDim2.new(0, 72, 0, y)
+        v.BackgroundTransparency = 1
+        v.Text = "--"
+        v.TextColor3 = Color3.fromRGB(235, 235, 240)
+        v.Font = Enum.Font.GothamMedium
+        v.TextSize = 11
+        v.TextXAlignment = Enum.TextXAlignment.Left
+        v.TextTruncate = Enum.TextTruncate.AtEnd
+        v.Parent = panel
+        return v
+    end
+
+    epSectionHeader(38, "CURRENT MAP / EVENT", Color3.fromRGB(255, 204, 0))
+    epCurName = epRow(56, "Map:")
+    epCurGun = epRow(72, "Gun:")
+    epCurType = epRow(88, "Type:")
+    epCurStatus = epRow(104, "Status:")
+
+    epSectionHeader(126, "NEXT MAP (PREDICTION)", Color3.fromRGB(46, 230, 110))
+    epNextName = epRow(144, "Map:")
+    epNextGun = epRow(160, "Gun:")
+    epNextType = epRow(176, "Type:")
+    epNextIn = epRow(192, "Next in:")
+
+    epRefreshBtn = Instance.new("TextButton")
+    epRefreshBtn.Size = UDim2.new(1, -20, 0, 26)
+    epRefreshBtn.Position = UDim2.new(0, 10, 0, 214)
+    epRefreshBtn.BackgroundColor3 = Color3.fromRGB(46, 230, 110)
+    epRefreshBtn.Text = "REFRESH PANEL"
+    epRefreshBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+    epRefreshBtn.Font = Enum.Font.GothamBold
+    epRefreshBtn.TextSize = 12
+    epRefreshBtn.BorderSizePixel = 0
+    epRefreshBtn.Parent = panel
+    Instance.new("UICorner", epRefreshBtn).CornerRadius = UDim.new(0, 6)
+
+    -- dragging (title bar)
+    local dragging = false
+    local dragStart, startPos = nil, nil
+    titleBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = panel.Position
+        end
+    end)
+    titleBar.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+    epDragConn = UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            panel.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    pcall(function()
+        eventPanelGui.Parent = LocalPlayer:WaitForChild("PlayerGui", 10)
+    end)
+end
+
+local function epUpdate()
+    epScan()
+    local now = os.clock()
+    if epState.activeIdx then
+        local slot = EVENT_CYCLE[epState.activeIdx]
+        epCurName.Text = slot.name
+        epCurGun.Text = slot.gun
+        epCurType.Text = slot.kind
+        epCurStatus.Text = "Active " .. epFmt(now - (epState.activeSince or now))
+    else
+        epCurName.Text = "--"
+        epCurGun.Text = "--"
+        epCurType.Text = "--"
+        if epState.lastEnded then
+            epCurStatus.Text = "Idle " .. epFmt(now - epState.lastEnded) .. " (waiting)"
+        else
+            epCurStatus.Text = "Waiting for events..."
+        end
+    end
+
+    local preds = epPredictNext()
+    if preds then
+        local names, guns, kinds = {}, {}, {}
+        for _, idx in ipairs(preds) do
+            local s = EVENT_CYCLE[idx]
+            table.insert(names, s.name)
+            table.insert(guns, s.gun)
+            table.insert(kinds, s.kind)
+        end
+        epNextName.Text = table.concat(names, " / ")
+        epNextGun.Text = table.concat(guns, " / ")
+        epNextType.Text = table.concat(kinds, " / ")
+    else
+        epNextName.Text = "Waiting for first event..."
+        epNextGun.Text = "--"
+        epNextType.Text = "--"
+    end
+
+    local timer = epScanGameTimer()
+    if timer then
+        epNextIn.Text = timer
+    elseif epState.activeIdx then
+        local slot = EVENT_CYCLE[epState.activeIdx]
+        local avg = epAvgDuration(slot.name)
+        if avg then
+            epNextIn.Text = "~" .. epFmt(math.max(0, avg - (now - (epState.activeSince or now))))
+        else
+            epNextIn.Text = "--"
+        end
+    else
+        epNextIn.Text = "--"
+    end
+end
+
+local eventPanelToggle = MainTab:CreateToggle({
+    Name = "Show Event Monitor Panel", Icon = "timer", Flag = "EventPanel", Default = true,
+    Tooltip = "Own quick-bar style panel: current map/event + gun + type, next event prediction (2 predictions when a RandomEvent can be skipped), uptime, countdown and a REFRESH button. Drag it anywhere via the title bar.",
+    Callback = function(v)
+        if eventPanelGui then eventPanelGui.Enabled = v end
+        if v then StartLoop("EventPanelTick", 1, epUpdate) else StopLoop("EventPanelTick") end
+    end,
+})
+-- hook the default (ON) state even if the library does not fire callbacks for defaults
+if Library.Flags == nil or Library.Flags.EventPanel == nil or Library.Flags.EventPanel == true then
+    if eventPanelGui then eventPanelGui.Enabled = true end
+    StartLoop("EventPanelTick", 1, epUpdate)
+    pcall(epUpdate)
+end
+
+epRefreshBtn.MouseButton1Click:Connect(function()
+    pcall(epUpdate)
+end)
+
+epCloseBtn.MouseButton1Click:Connect(function()
+    if eventPanelGui then eventPanelGui.Enabled = false end
+    StopLoop("EventPanelTick")
+    pcall(function()
+        if eventPanelToggle and eventPanelToggle.Set then eventPanelToggle:Set(false) end
+    end)
+end)
+
+-- destroy the panel when the library UI is destroyed
+task.spawn(function()
+    while not Library._destroyed do task.wait(1) end
+    if epDragConn then pcall(function() epDragConn:Disconnect() end) end
+    if eventPanelGui then pcall(function() eventPanelGui:Destroy() end) end
+end)
+
 --// TAB: MISC
 --// ==========================================================
 local MiscTab = Window:CreateTab("Misc", "wrench")
@@ -360,6 +821,58 @@ LoopToggle(MiscTab, "Auto Farm Money", "banknote", "AutoFarm",
             end
         end
     end)
+
+--// [V3.4] KILL ALL MONSTERS - Murderer-vs-Sheriff (MvS) kill-all method,
+--// ported for Area 51: auto-equip a gun, then burst-fire every monster's head.
+--// Monster detection = same as Auto Farm Money (workspace models with Head + Humanoid).
+local function killAllMonstersPass(burst)
+    local char = getChar()
+    if not char then return -1 end
+    local tool = char:FindFirstChildOfClass("Tool")
+    if not (tool and tool:FindFirstChild("GunScript_Server")) then
+        tool = getGunTool(nil, false) -- auto-equip step (like MvS equip("gun"))
+        if tool then tool.Parent = char end
+    end
+    if not (tool and tool:FindFirstChild("GunScript_Server")) then return -1 end
+    local count = 0
+    for _, model in ipairs(Workspace:GetChildren()) do
+        if model:IsA("Model") and model ~= char and model:FindFirstChild("Head")
+            and model:FindFirstChildOfClass("Humanoid")
+            and not Players:GetPlayerFromCharacter(model) then
+            local humanoid = model:FindFirstChildOfClass("Humanoid")
+            if humanoid.Health > 0 then
+                local head = model.Head
+                for _ = 1, (burst or 1) do
+                    pcall(function()
+                        tool.GunScript_Server.InflictTarget:FireServer("Head", humanoid, head, tool, HIT_VECTOR)
+                    end)
+                end
+                count += 1
+            end
+        end
+    end
+    return count
+end
+
+LoopToggle(MiscTab, "Kill All Monsters (MvS)", "sword", "KillAllMonsters",
+    "Murderer-vs-Sheriff method: burst-fire every monster's head every 0.15s (same monsters as Auto Farm Money). Auto-equips a gun.", 0.15, function()
+        killAllMonstersPass(2)
+    end)
+
+MiscTab:CreateButton({
+    Name = "Kill All Monsters (Once)", Icon = "sword",
+    Tooltip = "One full MvS burst (8 headshots per monster) on every monster on the map",
+    Callback = function()
+        local n = killAllMonstersPass(8)
+        if n < 0 then
+            notify("No gun found!", "x-circle")
+        elseif n == 0 then
+            notify("No monsters found on the map", "x-circle")
+        else
+            notify("Kill All Monsters: " .. n .. " monsters hit", "check-circle")
+        end
+    end,
+})
 
 LoopToggle(MiscTab, "Auto S.M.M Buttons", "zap", "AutoSMM",
     "Auto touch all Defense buttons", 0, function()
@@ -453,6 +966,127 @@ MiscTab:CreateSlider({
     Min = 16, Max = 300, Default = 50, Step = 1,
     Tooltip = "Total effective speed (16 = normal)",
     Callback = function(v) cfSpeedVal = v end,
+})
+
+--// [V3.4] NOCLIP / INFINITE JUMP / FLY (CFrame) - toggle + keybind each
+
+--// Noclip
+local noclipConn = nil
+local noclipToggle = MiscTab:CreateToggle({
+    Name = "Noclip", Icon = "unlock", Flag = "Noclip", Default = false,
+    Tooltip = "Walk through everything. Default key: N (change it in the keybind below).",
+    Callback = function(v)
+        if noclipConn then noclipConn:Disconnect() noclipConn = nil end
+        if v then
+            noclipConn = RunService.Stepped:Connect(function()
+                local c = getChar()
+                if c then
+                    for _, p in ipairs(c:GetDescendants()) do
+                        if p:IsA("BasePart") and p.CanCollide then
+                            p.CanCollide = false
+                        end
+                    end
+                end
+            end)
+            notify("Noclip ON (key: N)", "check-circle")
+        else
+            notify("Noclip OFF", "info")
+        end
+    end,
+})
+
+MiscTab:CreateKeybind({
+    Name = "Noclip Keybind", Icon = "key", Flag = "NoclipKey",
+    CurrentKeybind = Enum.KeyCode.N,
+    Tooltip = "Press N to toggle Noclip ON/OFF",
+    Callback = function()
+        noclipToggle:Set(not (Library.Flags.Noclip == true))
+    end,
+})
+
+--// Infinite Jump
+local infJumpConn = nil
+local infJumpToggle = MiscTab:CreateToggle({
+    Name = "Infinite Jump", Icon = "chevron-up", Flag = "InfJump", Default = false,
+    Tooltip = "Jump in mid-air (no jump limit). Default key: J (change it in the keybind below).",
+    Callback = function(v)
+        if infJumpConn then infJumpConn:Disconnect() infJumpConn = nil end
+        if v then
+            infJumpConn = UserInputService.JumpRequest:Connect(function()
+                local c = getChar()
+                local hum = c and c:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+                end
+            end)
+            notify("Infinite Jump ON (key: J)", "check-circle")
+        else
+            notify("Infinite Jump OFF", "info")
+        end
+    end,
+})
+
+MiscTab:CreateKeybind({
+    Name = "Infinite Jump Keybind", Icon = "key", Flag = "InfJumpKey",
+    CurrentKeybind = Enum.KeyCode.J,
+    Tooltip = "Press J to toggle Infinite Jump ON/OFF",
+    Callback = function()
+        infJumpToggle:Set(not (Library.Flags.InfJump == true))
+    end,
+})
+
+--// Fly (CFrame) - WalkSpeed stays 16, anti-cheat safe
+--// WASD = move (camera direction) | Space = up | LeftShift = down
+local flyOn, flySpeed = false, 60
+local flyConn = RunService.Heartbeat:Connect(function(dt)
+    if not flyOn or Library._destroyed then return end
+    local c = getChar()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    local hrp = c and c:FindFirstChild("HumanoidRootPart")
+    if not (hum and hrp) or hum.Sit then return end
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local move = Vector3.new(0, 0, 0)
+    if UserInputService:IsKeyDown(Enum.KeyCode.W) then move = move + cam.CFrame.LookVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.S) then move = move - cam.CFrame.LookVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.D) then move = move + cam.CFrame.RightVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.A) then move = move - cam.CFrame.RightVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.Space) then move = move + Vector3.new(0, 1, 0) end
+    if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then move = move - Vector3.new(0, 1, 0) end
+    if move.Magnitude > 0 then
+        hrp.CFrame = hrp.CFrame + (move.Unit * flySpeed * math.min(dt, 0.1))
+    end
+    hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+end)
+
+local flyToggle = MiscTab:CreateToggle({
+    Name = "Fly (CFrame)", Icon = "navigation", Flag = "FlyCFrame", Default = false,
+    Tooltip = "CFrame fly - WalkSpeed stays 16 (anti-cheat safe). WASD + camera, Space = up, LeftShift = down. Default key: F.",
+    Callback = function(v)
+        flyOn = v
+        if v then
+            pcall(function() Library.Movement:SetWalkSpeedActive(false) end)
+            notify("Fly ON (WASD, Space up, Shift down)", "check-circle")
+        else
+            notify("Fly OFF", "info")
+        end
+    end,
+})
+
+MiscTab:CreateSlider({
+    Name = "Fly Speed", Icon = "gauge", Flag = "FlySpeed",
+    Min = 10, Max = 200, Default = 60, Step = 1,
+    Tooltip = "CFrame Fly speed (studs per second)",
+    Callback = function(v) flySpeed = v end,
+})
+
+MiscTab:CreateKeybind({
+    Name = "Fly Keybind", Icon = "key", Flag = "FlyKey",
+    CurrentKeybind = Enum.KeyCode.F,
+    Tooltip = "Press F to toggle Fly ON/OFF",
+    Callback = function()
+        flyToggle:Set(not (Library.Flags.FlyCFrame == true))
+    end,
 })
 
 MiscTab:CreateSection("ESP")
@@ -1044,17 +1678,32 @@ GunTab:CreateButton({
 
 GunTab:CreateSection("Equip Tools")
 
+--// [V3.4] Equip All Guns (PC) + hotkey
+local function equipAllGunsPC()
+    local c = getChar()
+    local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if not c or not bp then notify("Character/Backpack not ready", "x-circle") return end
+    local n = 0
+    for _, tool in ipairs(bp:GetChildren()) do
+        if tool:IsA("Tool") then tool.Parent = c n += 1 end
+    end
+    notify("Equipped " .. n .. " guns", "check-circle")
+end
+
 GunTab:CreateButton({
     Name = "Equip All Guns (PC)", Icon = "package",
+    Tooltip = "Equip every gun from your backpack at once. Hotkey: V (changeable below).",
     Callback = function()
-        local c = getChar()
-        local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
-        if not c or not bp then notify("Character/Backpack not ready", "x-circle") return end
-        local n = 0
-        for _, tool in ipairs(bp:GetChildren()) do
-            if tool:IsA("Tool") then tool.Parent = c n += 1 end
-        end
-        notify("Equipped " .. n .. " guns", "check-circle")
+        equipAllGunsPC()
+    end,
+})
+
+GunTab:CreateKeybind({
+    Name = "Equip All Guns Hotkey", Icon = "key", Flag = "EquipAllGunsKey",
+    CurrentKeybind = Enum.KeyCode.V,
+    Tooltip = "Press V to equip all guns instantly (PC)",
+    Callback = function()
+        equipAllGunsPC()
     end,
 })
 
@@ -1524,9 +2173,33 @@ if Window._extraCleanups then
     end)
 end
 
+--// [V3.4] cleanup for the new features
+if Window._extraCleanups then
+    table.insert(Window._extraCleanups, function()
+        disconnectSafeRespawn()
+        StopLoop("EventPanelTick")
+        StopLoop("KillAllMonsters")
+        if epDragConn then pcall(function() epDragConn:Disconnect() end) epDragConn = nil end
+        if eventPanelGui then pcall(function() eventPanelGui:Destroy() end) end
+        if noclipConn then pcall(function() noclipConn:Disconnect() end) noclipConn = nil end
+        if infJumpConn then pcall(function() infJumpConn:Disconnect() end) infJumpConn = nil end
+        if flyConn then pcall(function() flyConn:Disconnect() end) flyConn = nil end
+        flyOn = false
+    end)
+end
+
 MainTab:Activate()
 
-Library:Notify("Script loaded • " .. acRemoved .. " AC decoys destroyed • Bypass MAX enabled!", 5, "Ro-netrium", "check-circle")
-Library:Notify("V3.3: Gun Mods now dropdown-only • Kill-Aura & Auto Farm original method • Auto Collect Supply.", 6, "Update V3.3", "sparkles")
+Library:Notify("Script loaded " .. acRemoved .. " AC decoys destroyed • Bypass MAX enabled!", 5, "Ro-netrium", "check-circle")
 
---[[ DONE 2/2 — Ro-netrium Hub V3.3 x Ro-Netrium Library V5.9.1 ]]
+-- Instant Click Activeted
+for i,v in pairs(game:GetService("Workspace"):GetDescendants()) do
+	if v:IsA("ProximityPrompt") then
+		v["HoldDuration"] = 0
+	end
+end
+ 
+ 
+game:GetService("ProximityPromptService").PromptButtonHoldBegan:Connect(function(v)
+    v["HoldDuration"] = 0
+end)
