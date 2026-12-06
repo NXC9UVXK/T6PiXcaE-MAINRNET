@@ -1,7 +1,15 @@
 --[[
     ============================================================
-    RO-NETRIUM: Murderer Vs Sheriff Duels
     Powered by: Zaycapcay & Exterminate0
+    ============================================================
+]]
+
+--[[
+    ============================================================
+    V15 CHANGES (this file):
+    - SILENT AIM DIHAPUS TOTAL dari script ini (config, hook
+      __namecall, UI, keybind, guide, emergency & cleanup) -
+      dipindah ke script terpisah. Fitur lain tidak berubah.
     ============================================================
 ]]
 
@@ -28,6 +36,12 @@ local function trackConn(conn)
     return conn
 end
 
+-- // [0b] SHARED SECTION TABLE (V15 register fix)
+-- Every do..end section below exports its cross-section functions through
+-- this shared table. This keeps the top-level scope tiny - the old flat
+-- layout blew past the compiler's 200-local-register limit.
+local RN = {}
+
 -- // [1] INITIALIZATION & SERVICES
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/LEKz4VKd-BASERNET/refs/heads/main/jyoVHJa8-Library.luau"))()
 if not Library then warn("[Ro-Netrium] Failed to load library!") return end
@@ -37,7 +51,7 @@ local Window = Library:CreateWindow({
     Title = "Ro-Netrium", Subtitle = "Created By Zaycapcay & Exterminate0",
     Tags = {
         { Text = "MVSD",     Icon = "gamepad-2", Color = Color3.fromRGB(255,204,0),  TextColor = Color3.new(0,0,0) },
-        { Text = "RNET-A15", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
+        { Text = "RNET-A16", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
         { Text = "NEW PATCH", Icon = "shield",    Color = Color3.fromRGB(46,230,110), TextColor = Color3.new(0,0,0) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
@@ -54,7 +68,7 @@ pcall(function()
     if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
 end)
 
-Library:Notify("Ro-Netrium V13 Successfully Loaded!", 5, "Ro-Netrium", "info")
+Library:Notify("Ro-Netrium V15 Successfully Loaded!", 5, "Ro-Netrium", "info")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -131,6 +145,23 @@ local function effGunBurst()   return S.BurstMode and S.KillGunBurst   or 1 end
 local function effKnifeBurst() return S.BurstMode and S.KillKnifeBurst or 1 end
 local function effBatch()      return S.BatchMode and S.LagBatch       or 1 end
 
+
+-- // [2b] SHARED PANEL COLORS (used by Pad Monitor AND Server Panel)
+local PAD_GREEN  = Color3.fromRGB(46, 230, 110)
+local PAD_YELLOW = Color3.fromRGB(255, 200, 60)
+local PAD_RED    = Color3.fromRGB(255, 70, 90)
+local PM_BG      = Color3.fromRGB(12, 12, 14)
+local PM_ELEM    = Color3.fromRGB(22, 22, 26)
+local PM_BORDER  = Color3.fromRGB(70, 70, 78)
+local PM_TEXT    = Color3.fromRGB(245, 245, 250)
+local PM_SUB     = Color3.fromRGB(165, 165, 172)
+
+local PM_W = 272
+local PM_HEADER_H = 30
+
+-- Farm UI toggle objects are filled in later by the Auto Farm tab
+RN.farmToggles = {}
+do -- CORE: utilities / visuals / combat / kill all
 -- // [3] UTILITY FUNCTIONS
 local padList, padLast = {}, 0
 local function getPads()
@@ -279,7 +310,10 @@ local function equip(kind)
     end
     local bp = LocalPlayer:FindFirstChild("Backpack")
     local t = findTool(kind, char) or findTool(kind, bp)
-    if t then hum:EquipTool(t) return t end
+    if t then
+        -- V15: pcall so a bad tool state can never kill a kill-pass
+        if pcall(function() hum:EquipTool(t) end) then return t end
+    end
     return nil
 end
 
@@ -320,6 +354,17 @@ end
 
 local tracers = {}
 local function makeTracer(a, b)
+    -- V15: guard against a zero-length tracer (CFrame.new(a, a) errors)
+    if (a - b).Magnitude < 0.05 then
+        b = a + Vector3.new(0, 0.1, 0)
+    end
+    -- V15: compact dead entries first (the old table grew forever)
+    local alive = {}
+    for _, old in ipairs(tracers) do
+        if old and old.Parent then alive[#alive + 1] = old end
+    end
+    tracers = alive
+
     local p = Instance.new("Part")
     p.Name = "RN_Tracer"
     p.Anchored = true
@@ -331,6 +376,12 @@ local function makeTracer(a, b)
     p.Parent = Workspace
     table.insert(tracers, p)
     Debris:AddItem(p, 1.5)
+    -- V15: hard cap so the list can never grow without bound
+    if #tracers > 60 then
+        local old = table.remove(tracers, 1)
+        if old and old.Parent then pcall(function() old:Destroy() end) end
+    end
+    return p
 end
 
 local function clearTracers()
@@ -417,7 +468,9 @@ task.spawn(function()
             local now = tick()
             if now >= nextShot then
                 if heldGun() then
-                    if fireAtBestTarget() then nextShot = now + S.AutoShootCooldown
+                    -- V15: pcall so one bad frame can never kill this loop
+                    local okShot, fired = pcall(fireAtBestTarget)
+                    if okShot and fired then nextShot = now + S.AutoShootCooldown
                     else nextShot = now + 0.1 end
                 end
             end
@@ -509,6 +562,13 @@ end)
 
 -- // [5b] KILL ALL (V8: removed per-shot cooldown, back to instant burst)
 RN_InternalFire = false
+-- Keep the global flag and the AimEnv copy in sync so a SEPARATE /
+-- external silent aim script can read it safely via rawget
+-- (C-stack-overflow safe) and skip its redirect while Kill All fires
+local function setInternalFire(v)
+    RN_InternalFire = v
+    pcall(function() rawset(AimEnv, "RN_InternalFire", v) end)
+end
 
 local function killGunPass(burst)
     if not ShootGun then return end
@@ -517,7 +577,7 @@ local function killGunPass(burst)
     equip("gun")
     local n = burst or effGunBurst()
     local myPos = root.Position
-    RN_InternalFire = true
+    setInternalFire(true)
     for _, plr in ipairs(Players:GetPlayers()) do
         local ok, rt, hum = killValidTarget(plr)
         if ok and hum.Health > 0 then
@@ -528,7 +588,7 @@ local function killGunPass(burst)
             end
         end
     end
-    RN_InternalFire = false
+    setInternalFire(false)
 end
 
 local function killKnifePass(burst)
@@ -615,6 +675,25 @@ task.spawn(function()
     end
 end)
 
+
+-- === CORE EXPORTS (cross-section API - V15 register fix) ===
+RN.nearPad = nearPad
+RN.teamOk = teamOk
+RN.isInMyMatch = isInMyMatch
+RN.getRoot = getRoot
+RN.getHum = getHum
+RN.myMatchRoot = myMatchRoot
+RN.inMatch = inMatch
+RN.equip = equip
+RN.heldGun = heldGun
+RN.AutoEquipGun = AutoEquipGun
+RN.clearTracers = clearTracers
+RN.killGunPass = killGunPass
+RN.killKnifePass = killKnifePass
+RN.crashReset = function() lagStart = nil end
+end
+
+do -- [6] SERVER LAG
 -- // [6] SERVER LAG
 local function lagArgs(name)
     local char = LocalPlayer.Character
@@ -633,7 +712,7 @@ task.spawn(function()
     while true do
         if Library._destroyed then return end
         if S.LagEnabled then
-            local tool = (S.LagRemote == "ShootGun") and equip("gun") or equip("knife")
+            local tool = (S.LagRemote == "ShootGun") and RN.equip("gun") or RN.equip("knife")
             if tool then
                 local remote = map[S.LagRemote]
                 if remote then
@@ -645,6 +724,9 @@ task.spawn(function()
         else task.wait(0.2) end
     end
 end)
+end
+
+do -- [6b] ANTI-LAG v3
 -- // [6b] ANTI-LAG v3 (REINFORCED)
 local AL = {
     Enabled = false, RemoveFX = true, MuteSounds = true, MaxObjectsPerSecond = 15,
@@ -806,6 +888,18 @@ local function alInitialSweep()
     end
 end
 
+
+local function alReset()
+    alCount, alWindow, alSpamUntil = 0, os.clock(), 0
+end
+
+-- === ANTI-LAG EXPORTS ===
+RN.AL = AL
+RN.alInitialSweep = alInitialSweep
+RN.alReset = alReset
+end
+
+do -- [7] ESP SYSTEM
 -- // [7] ESP SYSTEM (V8 FIXED - MATCH ONLY)
 -- V8 FIX: ESP was showing ALL players in-game (lobby + other matches)
 -- Result: ESP now ONLY shows your current match opponent(s),
@@ -821,6 +915,7 @@ local function ensureESPFolder()
             ESP_FOLDER = Instance.new("Folder")
             ESP_FOLDER.Name = "RN_ESP_Folder"
             ESP_FOLDER.Parent = Workspace
+            RN.ESP_FOLDER = ESP_FOLDER
         end)
     end
     return ESP_FOLDER
@@ -940,84 +1035,84 @@ local function espClearAll()
     for _, p in ipairs(Players:GetPlayers()) do espRemove(p) end
 end
 
--- NEW: teammate check = SAME team + both in match (kebalikan isInMyMatch)
+-- NEW: teammate check = SAME team + both in match (kebalikan RN.isInMyMatch)
 local function isTeamInMyMatch(plr)
-	if not plr or plr == LocalPlayer or not plr.Parent then return false end
-	if not teamOk(LocalPlayer) then return false end
-	if not teamOk(plr) then return false end
-	local myTeam, theirTeam = LocalPlayer.Team, plr.Team
-	if not myTeam or not theirTeam then return false end
-	if myTeam ~= theirTeam then return false end   -- MUST be SAME team
-	local char = plr.Character
-	if not char or not char.Parent or not char:IsDescendantOf(Workspace) then return false end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	local root = char:FindFirstChild("HumanoidRootPart")
-	if not hum or hum.Health <= 0 or not root or not root.Parent then return false end
-	return true, root, hum, char
+        if not plr or plr == LocalPlayer or not plr.Parent then return false end
+        if not RN.teamOk(LocalPlayer) then return false end
+        if not RN.teamOk(plr) then return false end
+        local myTeam, theirTeam = LocalPlayer.Team, plr.Team
+        if not myTeam or not theirTeam then return false end
+        if myTeam ~= theirTeam then return false end   -- MUST be SAME team
+        local char = plr.Character
+        if not char or not char.Parent or not char:IsDescendantOf(Workspace) then return false end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if not hum or hum.Health <= 0 or not root or not root.Parent then return false end
+        return true, root, hum, char
 end
 
 -- ESP update: ENEMY = red, TEAMMATE = blue
 local function espUpdate()
-	if ESP.Enabled then clearLibraryESP() end
-	local myRoot = myMatchRoot()
-	if not myRoot then
-		for _, p in ipairs(Players:GetPlayers()) do espRemove(p) end
-		return
-	end
-	local maxRange = (ESP.Range and ESP.Range > 0) and ESP.Range or math.huge
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p == LocalPlayer then
-			espRemove(p)
-		else
-			local show, color, dist = false, ESP_ENEMY, 0
+        if ESP.Enabled then clearLibraryESP() end
+        local myRoot = RN.myMatchRoot()
+        if not myRoot then
+                for _, p in ipairs(Players:GetPlayers()) do espRemove(p) end
+                return
+        end
+        local maxRange = (ESP.Range and ESP.Range > 0) and ESP.Range or math.huge
+        for _, p in ipairs(Players:GetPlayers()) do
+                if p == LocalPlayer then
+                        espRemove(p)
+                else
+                        local show, color, dist = false, ESP_ENEMY, 0
 
-			-- 1) ENEMY (red) - opposite team in our match
-			local isEnemy, root, hum = isInMyMatch(p)
-			if isEnemy and root and hum and hum.Health > 0 then
-				dist = (root.Position - myRoot.Position).Magnitude
-				if dist <= maxRange then
-					show = true
-					color = ESP_ENEMY
-				end
-			end
+                        -- 1) ENEMY (red) - opposite team in our match
+                        local isEnemy, root, hum = RN.isInMyMatch(p)
+                        if isEnemy and root and hum and hum.Health > 0 then
+                                dist = (root.Position - myRoot.Position).Magnitude
+                                if dist <= maxRange then
+                                        show = true
+                                        color = ESP_ENEMY
+                                end
+                        end
 
-			-- 2) TEAMMATE (blue) - same team in our match
-			if not show and ESP.Team then
-				local isMate, mroot, mhum = isTeamInMyMatch(p)
-				if isMate and mroot and mhum and mhum.Health > 0 then
-					dist = (mroot.Position - myRoot.Position).Magnitude
-					if dist <= maxRange then
-						show = true
-						color = ESP_TEAM
-					end
-				end
-			end
+                        -- 2) TEAMMATE (blue) - same team in our match
+                        if not show and ESP.Team then
+                                local isMate, mroot, mhum = isTeamInMyMatch(p)
+                                if isMate and mroot and mhum and mhum.Health > 0 then
+                                        dist = (mroot.Position - myRoot.Position).Magnitude
+                                        if dist <= maxRange then
+                                                show = true
+                                                color = ESP_TEAM
+                                        end
+                                end
+                        end
 
-			if show then
-				local o = ESP.Objects[p]
-				local needCreate = not o
-				if o and (not o.char or not o.char.Parent or not o.char:IsDescendantOf(Workspace)) then
-					needCreate = true
-				end
-				if o and o.hl and (not o.hl.Adornee or not o.hl.Adornee.Parent) then
-					if not espRebind(p, o) then needCreate = true end
-				end
-				if needCreate then
-					espCreate(p, color, dist)
-				else
-					if o.color ~= color then
-						o.color = color
-						if o.hl then o.hl.FillColor = color o.hl.OutlineColor = color end
-						if o.txt then o.txt.TextColor3 = color end
-					end
-					if o.dist then o.dist.Text = string.format("[%dm]", math.floor(dist)) end
-					if o.hl and (not o.hl.Adornee or not o.hl.Adornee.Parent) then espRebind(p, o) end
-				end
-			else
-				espRemove(p)
-			end
-		end
-	end
+                        if show then
+                                local o = ESP.Objects[p]
+                                local needCreate = not o
+                                if o and (not o.char or not o.char.Parent or not o.char:IsDescendantOf(Workspace)) then
+                                        needCreate = true
+                                end
+                                if o and o.hl and (not o.hl.Adornee or not o.hl.Adornee.Parent) then
+                                        if not espRebind(p, o) then needCreate = true end
+                                end
+                                if needCreate then
+                                        espCreate(p, color, dist)
+                                else
+                                        if o.color ~= color then
+                                                o.color = color
+                                                if o.hl then o.hl.FillColor = color o.hl.OutlineColor = color end
+                                                if o.txt then o.txt.TextColor3 = color end
+                                        end
+                                        if o.dist then o.dist.Text = string.format("[%dm]", math.floor(dist)) end
+                                        if o.hl and (not o.hl.Adornee or not o.hl.Adornee.Parent) then espRebind(p, o) end
+                                end
+                        else
+                                espRemove(p)
+                        end
+                end
+        end
 end
 
 task.spawn(function()
@@ -1029,13 +1124,13 @@ task.spawn(function()
 end)
 
 local function bindCharForESP(p)
-    p.CharacterAdded:Connect(function()
+    trackConn(p.CharacterAdded:Connect(function()
         task.wait(0.3)
         if Library._destroyed then return end
         if ESP.Enabled then
             espRemove(p)
         end
-    end)
+    end))
 end
 for _, p in ipairs(Players:GetPlayers()) do bindCharForESP(p) end
 trackConn(Players.PlayerAdded:Connect(function(p)
@@ -1058,6 +1153,15 @@ task.spawn(function()
         end
     end
 end)
+
+
+-- === ESP EXPORTS ===
+RN.ESP = ESP
+RN.ESP_TEAM = ESP_TEAM
+RN.espRemove = espRemove
+RN.espClearAll = espClearAll
+RN.clearLibraryESP = clearLibraryESP
+end
 
 -- // [8] MOVEMENT SYSTEM
 trackConn(RunService.RenderStepped:Connect(function(dt)
@@ -1111,6 +1215,7 @@ trackConn(RunService.Stepped:Connect(function()
     end
 end))
 
+do -- [8c] ANTI-AFK + DUEL PADS + PAD MONITOR + FARM
 -- // [8c] ANTI-AFK + DUEL PAD SYSTEM
 local OUTSIDE_CF = CFrame.new(1, -504, 290)
 
@@ -1243,21 +1348,21 @@ end
 
 -- ============ TELEPORT ============
 local function teleportToPad(pos)
-    local root = getRoot()
+    local root = RN.getRoot()
     if not root then return false end
     pcall(function()
         root.CFrame = OUTSIDE_CF + Vector3.new(0, 3, 0)
         root.AssemblyLinearVelocity = Vector3.zero
     end)
     task.wait(0.15)
-    root = getRoot()
+    root = RN.getRoot()
     if not root then return false end
     pcall(function()
         root.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
         root.AssemblyLinearVelocity = Vector3.zero
     end)
     task.wait(0.08)
-    root = getRoot()
+    root = RN.getRoot()
     if root then
         pcall(function() root.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0)) end)
     end
@@ -1316,12 +1421,12 @@ local function walkRoute(points)
 end
 
 local function walkToPadPos(pos)
-    local root = getRoot()
+    local root = RN.getRoot()
     if not root then return end
     if insideLobby(root) then
         root.CFrame = OUTSIDE_CF + Vector3.new(0, 3, 0)
         task.wait(0.15)
-        root = getRoot()
+        root = RN.getRoot()
         if not root then return end
     end
     local start = root.Position
@@ -1373,17 +1478,6 @@ end
 -- ============================================================
 -- LIVE PAD MONITOR PANEL (PAGINATED)
 -- ============================================================
-local PAD_GREEN  = Color3.fromRGB(46, 230, 110)
-local PAD_YELLOW = Color3.fromRGB(255, 200, 60)
-local PAD_RED    = Color3.fromRGB(255, 70, 90)
-local PM_BG      = Color3.fromRGB(12, 12, 14)
-local PM_ELEM    = Color3.fromRGB(22, 22, 26)
-local PM_BORDER  = Color3.fromRGB(70, 70, 78)
-local PM_TEXT    = Color3.fromRGB(245, 245, 250)
-local PM_SUB     = Color3.fromRGB(165, 165, 172)
-
-local PM_W = 272
-local PM_HEADER_H = 30
 
 local PadMon = {
     frame = nil, body = nil, list = nil, header = nil, chevron = nil,
@@ -1854,14 +1948,14 @@ local function buildPadMonitor()
             origY = frame.Position.Y.Offset
         end
     end)
-    UserInputService.InputChanged:Connect(function(inp)
+    trackConn(UserInputService.InputChanged:Connect(function(inp)
         if drag and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
             local d = inp.Position - start
             moved = math.max(moved, math.abs(d.X) + math.abs(d.Y))
             frame.Position = UDim2.new(0.5, origX + d.X, 0, origY + d.Y)
         end
-    end)
-    UserInputService.InputEnded:Connect(function(inp)
+    end))
+    trackConn(UserInputService.InputEnded:Connect(function(inp)
         if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
             if drag and moved > 6 then
                 Library._layout = Library._layout or {}
@@ -1872,7 +1966,7 @@ local function buildPadMonitor()
             end
             drag = false
         end
-    end)
+    end))
     header.MouseButton1Click:Connect(function()
         if moved > 6 then return end
         pmSetOpen(not PadMon.open)
@@ -1920,7 +2014,9 @@ local function updatePadMonitor(force)
                 row.status.TextColor3 = col
             end
         end
-        totalFree += free totalBusy += busy totalFull += full
+        totalFree += free
+        totalBusy += busy
+        totalFull += full
         local g = PadMon.groups[mode]
         if g then
             if g.summary then g.summary.Text = string.format("E%d  U%d  F%d", free, busy, full) end
@@ -1949,8 +2045,7 @@ local function forceRefreshPads()
 end
 
 -- ============ AUTO FARM LOOP 1v1 (2 ACCOUNTS) ============
-local farmToggles = {}
-local farmStatusPara = nil
+local farmToggles = RN.farmToggles -- toggle objects are filled in by the Auto Farm tab
 
 local function activeFarm()
     for i = 1, 4 do
@@ -1989,10 +2084,10 @@ task.spawn(function()
         if Library._destroyed then return end
         local idx = activeFarm()
         if idx and not farmBusy then
-            if not inMatch() then
+            if not RN.inMatch() then
                 if os.clock() - farmLast >= math.max(0.4, S.FarmInterval) then
                     local pad = DUEL_PADS["1v1"][idx]
-                    local root, hum = getRoot(), getHum()
+                    local root, hum = RN.getRoot(), RN.getHum()
                     if pad and root and hum and hum.Health > 0 then
                         if (root.Position - pad.pos).Magnitude > 4 then
                             local cur, max, full = padState(pad.pos, 1)
@@ -2017,10 +2112,10 @@ local function buildFarmStatus()
     end
     local pad = DUEL_PADS["1v1"][idx]
     local state
-    if inMatch() then
+    if RN.inMatch() then
         state = "IN DUEL - loop paused"
     else
-        local root = getRoot()
+        local root = RN.getRoot()
         if root and (root.Position - pad.pos).Magnitude <= 4 then
             state = "ON PAD - waiting for opponent"
         else
@@ -2035,14 +2130,84 @@ local function buildFarmStatus()
     return string.format("Loop: Section %d %s\nState: %s", pad.section, pad.side, state)
 end
 
+-- Build the panel + start live loops
+buildPadMonitor()
+
+PadMon.refreshBtn.MouseButton1Click:Connect(function()
+    if Library.Locked then return end
+    forceRefreshPads()
+    if PadMon.refreshLbl then
+        PadMon.refreshLbl.Text = "REFRESHED!"
+        task.delay(1, function()
+            if PadMon.refreshLbl and PadMon.refreshLbl.Parent then
+                PadMon.refreshLbl.Text = "REFRESH PAD DETECTION"
+            end
+        end)
+    end
+    Library:Notify("Pad detection refreshed.", 2, "Pad Monitor", "refresh-cw")
+end)
+PadMon.refreshBtn.MouseEnter:Connect(function()
+    TweenService:Create(PadMon.refreshBtn, TweenInfo.new(0.15), { BackgroundTransparency = 0 }):Play()
+end)
+PadMon.refreshBtn.MouseLeave:Connect(function()
+    TweenService:Create(PadMon.refreshBtn, TweenInfo.new(0.15), { BackgroundTransparency = 0.15 }):Play()
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(math.max(0.4, S.PadMonitorInterval))
+        if Library._destroyed then return end
+        updatePadMonitor(false)
+    end
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(1)
+        if Library._destroyed then return end
+        if RN.farmStatusPara then pcall(function() RN.farmStatusPara:Set({ Title = "Farm Status", Content = buildFarmStatus() }) end) end
+    end
+end)
+
+function Window:SetPadMonitorVisible(v) pmSetVisible(v) end
+function Window:TogglePadMonitor(force)
+    pmSetVisible((force == nil) and not PadMon.visible or force)
+end
+function Window:ResetPadMonitorPosition()
+    Library._layout = Library._layout or {}
+    Library._layout.PadMonitor = nil
+    if PadMon.frame and PadMon.frame.Parent then
+        PadMon.frame.Position = UDim2.new(0.5, 250, 0, 92)
+    end
+end
+
+
+-- === PAD / FARM EXPORTS ===
+RN.PadMon = PadMon
+RN.pmSetVisible = pmSetVisible
+RN.pmSetOpen = pmSetOpen
+RN.updatePadMonitor = updatePadMonitor
+RN.forceRefreshPads = forceRefreshPads
+RN.buildFarmStatus = buildFarmStatus
+RN.setFarm = setFarm
+RN.stopAllFarm = stopAllFarm
+RN.gotoPadSmart = gotoPadSmart
+RN.RN_Walk = RN_Walk
+end
+
+do -- MODIFICATION SYSTEM (Gun + Ability Cooldowns, from Rivo Hub)
 -- ============================================================
 -- MODIFICATION SYSTEM (Gun + Ability Cooldowns, from Rivo Hub)
 -- Replaces the old Anti-Player system. Sliders live in the
--- Modification tab (0.00 - 5.00, step 0.01).
+-- Modification tab and are PENDING: a value only takes effect
+-- after its EXECUTE button is pressed.
 -- ============================================================
 local MOD = {
-    GunCD = 0,
-    CD = { DashCooldown = 0, SprintCooldown = 0, ShroudCooldown = 0, SoulReapCombatDelay = 0 },
+    GunCD = 2.5,
+    CD = { DashCooldown = 6, SprintCooldown = 15, ShroudCooldown = 7, SoulReapCombatDelay = 3 },
+    -- GunCD / CD     = PENDING slider values (do NOTHING on their own).
+    -- Applied        = values confirmed by the Execute buttons (in effect).
+    Applied = { GunCD = nil, CD = {} },
     AbilityCfg = nil,
 }
 
@@ -2074,20 +2239,20 @@ local function modLoadAbilityCfg()
 end
 modLoadAbilityCfg()
 
+-- PENDING ONLY: moving a slider changes NOTHING by itself.
+-- The value takes effect ONLY when its Execute button is pressed.
 local function modSetGunCD(v)
     MOD.GunCD = tonumber(v) or 0
 end
 
 local function modSetAbility(field, v)
     MOD.CD[field] = tonumber(v) or 0
-    if MOD.AbilityCfg then
-        pcall(function() MOD.AbilityCfg[field] = MOD.CD[field] end)
-    end
 end
 
--- EXECUTE helpers (run the current slider value NOW, used by the
--- Execute buttons in the Modification tab)
+-- EXECUTE helpers (the ONLY path that puts a value into effect,
+-- used by the Execute buttons in the Modification tab)
 local function modApplyGunCD()
+    MOD.Applied.GunCD = MOD.GunCD
     local n = 0
     for _, cont in ipairs({ LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character }) do
         if cont then
@@ -2096,7 +2261,7 @@ local function modApplyGunCD()
                     if MOD_GunOriginals[t] == nil then
                         MOD_GunOriginals[t] = t:GetAttribute("Cooldown")
                     end
-                    pcall(function() t:SetAttribute("Cooldown", MOD.GunCD) end)
+                    pcall(function() t:SetAttribute("Cooldown", MOD.Applied.GunCD) end)
                     n += 1
                 end
             end
@@ -2108,7 +2273,8 @@ end
 local function modApplyAbility(field)
     if not MOD.AbilityCfg then modLoadAbilityCfg() end
     if not MOD.AbilityCfg then return false end
-    local ok = pcall(function() MOD.AbilityCfg[field] = MOD.CD[field] end)
+    MOD.Applied.CD[field] = MOD.CD[field]
+    local ok = pcall(function() MOD.AbilityCfg[field] = MOD.Applied.CD[field] end)
     return ok
 end
 
@@ -2137,9 +2303,13 @@ local function modRestoreAll()
         AimEnv.RN_ModGunOriginals = {}
     end)
     MOD_GunOriginals = AimEnv.RN_ModGunOriginals
+    -- stop enforcing: back to PENDING-only until Execute is pressed again
+    MOD.Applied = { GunCD = nil, CD = {} }
 end
 
--- Enforce slider values every 0.2s (covers guns/abilities equipped later)
+-- Re-apply ONLY the EXECUTED values every 0.2s (covers guns / abilities
+-- equipped after Execute). Raw slider values are NEVER applied here -
+-- they stay PENDING until their Execute button is pressed.
 task.spawn(function()
     while true do
         task.wait(0.2)
@@ -2147,19 +2317,21 @@ task.spawn(function()
         if not MOD.AbilityCfg then modLoadAbilityCfg() end
         if MOD.AbilityCfg then
             pcall(function()
-                for field, v in pairs(MOD.CD) do
-                    MOD.AbilityCfg[field] = v
+                for field, v in pairs(MOD.Applied.CD) do
+                    if v ~= nil then MOD.AbilityCfg[field] = v end
                 end
             end)
         end
-        for _, cont in ipairs({ LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character }) do
-            if cont then
-                for _, t in ipairs(cont:GetChildren()) do
-                    if t:IsA("Tool") and t:FindFirstChild("Fire") then
-                        if MOD_GunOriginals[t] == nil then
-                            MOD_GunOriginals[t] = t:GetAttribute("Cooldown")
+        if MOD.Applied.GunCD ~= nil then
+            for _, cont in ipairs({ LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character }) do
+                if cont then
+                    for _, t in ipairs(cont:GetChildren()) do
+                        if t:IsA("Tool") and t:FindFirstChild("Fire") then
+                            if MOD_GunOriginals[t] == nil then
+                                MOD_GunOriginals[t] = t:GetAttribute("Cooldown")
+                            end
+                            pcall(function() t:SetAttribute("Cooldown", MOD.Applied.GunCD) end)
                         end
-                        pcall(function() t:SetAttribute("Cooldown", MOD.GunCD) end)
                     end
                 end
             end
@@ -2167,6 +2339,17 @@ task.spawn(function()
     end
 end)
 
+
+-- === MODIFICATION EXPORTS ===
+RN.MOD = MOD
+RN.modSetGunCD = modSetGunCD
+RN.modSetAbility = modSetAbility
+RN.modApplyGunCD = modApplyGunCD
+RN.modExecAbility = modExecAbility
+RN.modRestoreAll = modRestoreAll
+end
+
+do -- AUTO WALK TO DUEL PADS (from Rivo Hub Teleport tab)
 -- ============================================================
 -- AUTO WALK TO DUEL PADS (from Rivo Hub Teleport tab)
 -- Walks (noclip, speed 35) to a duel pad that needs exactly
@@ -2263,57 +2446,12 @@ task.spawn(function()
     end
 end)
 
--- Build the panel + start live loops
-buildPadMonitor()
 
-PadMon.refreshBtn.MouseButton1Click:Connect(function()
-    if Library.Locked then return end
-    forceRefreshPads()
-    if PadMon.refreshLbl then
-        PadMon.refreshLbl.Text = "REFRESHED!"
-        task.delay(1, function()
-            if PadMon.refreshLbl and PadMon.refreshLbl.Parent then
-                PadMon.refreshLbl.Text = "REFRESH PAD DETECTION"
-            end
-        end)
-    end
-    Library:Notify("Pad detection refreshed.", 2, "Pad Monitor", "refresh-cw")
-end)
-PadMon.refreshBtn.MouseEnter:Connect(function()
-    TweenService:Create(PadMon.refreshBtn, TweenInfo.new(0.15), { BackgroundTransparency = 0 }):Play()
-end)
-PadMon.refreshBtn.MouseLeave:Connect(function()
-    TweenService:Create(PadMon.refreshBtn, TweenInfo.new(0.15), { BackgroundTransparency = 0.15 }):Play()
-end)
-
-task.spawn(function()
-    while true do
-        task.wait(math.max(0.4, S.PadMonitorInterval))
-        if Library._destroyed then return end
-        updatePadMonitor(false)
-    end
-end)
-
-task.spawn(function()
-    while true do
-        task.wait(1)
-        if Library._destroyed then return end
-        if farmStatusPara then pcall(function() farmStatusPara:Set({ Title = "Farm Status", Content = buildFarmStatus() }) end) end
-    end
-end)
-
-function Window:SetPadMonitorVisible(v) pmSetVisible(v) end
-function Window:TogglePadMonitor(force)
-    pmSetVisible((force == nil) and not PadMon.visible or force)
-end
-function Window:ResetPadMonitorPosition()
-    Library._layout = Library._layout or {}
-    Library._layout.PadMonitor = nil
-    if PadMon.frame and PadMon.frame.Parent then
-        PadMon.frame.Position = UDim2.new(0.5, 250, 0, 92)
-    end
+-- === AUTO WALK EXPORTS ===
+RN.awSetEnabled = awSetEnabled
 end
 
+do -- SERVER PANEL (moved from S7X Combat - SERVERS tab only)
 -- ============================================================
 -- SERVER PANEL (moved from S7X Combat - SERVERS tab only)
 -- Its own floating frame (same style as Pad Monitor / Quick Bar 1):
@@ -3125,6 +3263,15 @@ function Window:ResetServerPanelPosition()
         SP.frame.Position = UDim2.new(0.5, -264, 0, 92)
     end
 end
+
+-- === SERVER PANEL EXPORTS ===
+RN.SP = SP
+RN.spSetVisible = spSetVisible
+RN.spSetOpen = spSetOpen
+RN.spRefreshServers = spRefreshServers
+end
+
+do -- [9]+[10] UI HELPERS + ALL TABS
 -- // [9] SLIDER LOCK HELPER
 local function setSliderEnabled(flag, enabled, lockText)
     local el = Library._elements and Library._elements[flag]
@@ -3298,8 +3445,8 @@ local tAutoEquipGun = Main:CreateToggle({
     Name = "Auto Equip Gun", Icon = "package", Flag = "MVSD_AutoEquipGun", Default = false,
     Tooltip = "- Keeps a gun equipped automatically\n- Auto-paused while Kill Knife, Crash All, knife Server Lag is active",
     Callback = function(v)
-        AutoEquipGun.Enabled = v
-        if v then pcall(equip, "gun") end
+        RN.AutoEquipGun.Enabled = v
+        if v then pcall(RN.equip, "gun") end
         Library:Notify(v and "Auto Equip Gun ON." or "Auto Equip Gun OFF.", 3, "Auto Equip", "package")
     end})
 
@@ -3336,9 +3483,9 @@ Main:CreateSlider({Name = "Kill Knife Burst", Icon = "layers", Min = 1, Max = 30
     Format = function(v) return tostring(v) .. "x" end,
     Callback = function(v) burstGuard("Knife", v, "MVSD_KillKnifeBurst", function(n) S.KillKnifeBurst = n end) end})
 Main:CreateButton({Name = "Kill All Gun (Once)", Icon = "target",
-    Callback = function() killGunPass() Library:Notify("Kill All Gun burst executed.", 3, "Kill All", "crosshair") end})
+    Callback = function() RN.killGunPass() Library:Notify("Kill All Gun burst executed.", 3, "Kill All", "crosshair") end})
 Main:CreateButton({Name = "Kill All Knife (Once)", Icon = "sword",
-    Callback = function() killKnifePass() Library:Notify("Kill All Knife burst executed.", 3, "Kill All", "sword") end})
+    Callback = function() RN.killKnifePass() Library:Notify("Kill All Knife burst executed.", 3, "Kill All", "sword") end})
 
 Main:CreateSection("Kill All Reach (No Distance)")
 Main:CreateToggle({Name = "Ignore Lobby / Pad Filter", Icon = "unlock", Flag = "MVSD_KillLobby", Default = true,
@@ -3410,11 +3557,11 @@ Player:CreateToggle({Name = "ESP Player", Icon = "eye", Flag = "MVSD_ESP", Defau
     Tooltip = "Only shows players in YOUR match (opposite team). Lobby and other matches are filtered out",
     Callback = function(v)
         S.ESPEnabled = v
-        ESP.Enabled = v
+        RN.ESP.Enabled = v
         if not v then
-            espClearAll()
+            RN.espClearAll()
         else
-            clearLibraryESP()
+            RN.clearLibraryESP()
             if Library and Library._elements and Library._elements["ESPPlayerToggle"] then
                 local el = Library._elements["ESPPlayerToggle"]
                 if el and el.Object and el.Object.Set then
@@ -3424,25 +3571,25 @@ Player:CreateToggle({Name = "ESP Player", Icon = "eye", Flag = "MVSD_ESP", Defau
         end
     end})
 Player:CreateToggle({Name = "ESP Names", Icon = "type", Flag = "MVSD_ESPNames", Default = true,
-    Callback = function(v) S.ESPNames = v ESP.Names = v end})
+    Callback = function(v) S.ESPNames = v RN.ESP.Names = v end})
 Player:CreateToggle({Name = "ESP Distance", Icon = "gauge", Flag = "MVSD_ESPDistance", Default = true,
-    Callback = function(v) S.ESPDistance = v ESP.Distance = v end})
+    Callback = function(v) S.ESPDistance = v RN.ESP.Distance = v end})
 Player:CreateToggle({Name = "ESP Team", Icon = "users", Flag = "MVSD_ESPTeam", Default = true,
-	Tooltip = "Show teammates in YOUR match with BLUE highlight",
-	Callback = function(v)
-		S.ESPTeam = v
-		ESP.Team = v
-		if not v then
-			-- drop existing blue objects immediately
-			for p, o in pairs(ESP.Objects) do
-				if o.color == ESP_TEAM then espRemove(p) end
-			end
-		end
-	end})
+        Tooltip = "Show teammates in YOUR match with BLUE highlight",
+        Callback = function(v)
+                S.ESPTeam = v
+                RN.ESP.Team = v
+                if not v then
+                        -- drop existing blue objects immediately
+                        for p, o in pairs(RN.ESP.Objects) do
+                                if o.color == RN.ESP_TEAM then RN.espRemove(p) end
+                        end
+                end
+        end})
 -- V8: ESP Range now 0 = Unlimited, default 0
 Player:CreateSlider({Name = "ESP Range (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 5000, Default = 0, Step = 50, Flag = "MVSD_ESPRange",
     Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
-    Callback = function(v) S.ESPRange = v ESP.Range = v end})
+    Callback = function(v) S.ESPRange = v RN.ESP.Range = v end})
 
 -- Two-Way Sync for Movement (V9: store originals to prevent double-wrap on re-execution)
 if not AimEnv.RN_MOriginals then
@@ -3486,7 +3633,7 @@ local Misc = Window:CreateTab("Misc", "skull")
 Misc:CreateSection("Crash All")
 local tCrashAll = Misc:CreateToggle({Name = "Crash All", Icon = "x-circle", Flag = "MVSD_CrashAll", Default = false,
     Tooltip = "Hits ALL enemies in kill phase + live notifications. Pauses Kill All and Auto Shoot.",
-    Callback = function(v) S.CrashAllEnabled = v lagStart = nil end})
+    Callback = function(v) S.CrashAllEnabled = v RN.crashReset() end})
 Misc:CreateSlider({Name = "Crash All Delay", Icon = "clock", Min = 0.05, Max = 0.3, Default = 0.1, Step = 0.01, Flag = "MVSD_CrashDelay",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.CrashAllDelay = v end})
 Misc:CreateToggle({Name = "Crash Notifications", Icon = "bell", Flag = "MVSD_CrashNotify", Default = true,
@@ -3503,7 +3650,7 @@ Misc:CreateToggle({Name = "Hit ALL Enemies (not just 4)", Icon = "users", Flag =
     end})
 
 Misc:CreateSection("Server Lag")
-Misc:CreateToggle({Name = "Server Lag", Icon = "wifi", Flag = "MVSD_Lag", Default = false,
+local tLag = Misc:CreateToggle({Name = "Server Lag", Icon = "wifi", Flag = "MVSD_Lag", Default = false,
     Callback = function(v) S.LagEnabled = v end})
 Misc:CreateDropdown({Name = "Select Remote", Icon = "send", Options = {"ThrowHit", "ThrowStart", "ShootGun", "Stab"}, Default = "ThrowHit", Flag = "MVSD_LagRemote", Callback = function(v) S.LagRemote = v end})
 Misc:CreateSlider({Name = "Cooldown Send", Icon = "timer", Min = 0.01, Max = 0.5, Default = 0.01, Step = 0.01, Flag = "MVSD_LagDelay",
@@ -3529,34 +3676,34 @@ local tAntiLag = Misc:CreateToggle({Name = "Anti Lag", Icon = "shield", Flag = "
     Tooltip = "Removes gun-shot VFX spam, BodyMovers / Constraints + heavy unanchored debris. Can be toggled via keybind.",
     Callback = function(v)
         S.AntiLagEnabled = v
-        AL.Enabled = v
+        RN.AL.Enabled = v
         if v then
-            alCount, alWindow, alSpamUntil = 0, os.clock(), 0
-            alInitialSweep()
+            RN.alReset()
+            RN.alInitialSweep()
             Library:Notify("Anti Lag ON.", 3, "Anti Lag", "shield")
         else
             Library:Notify("Anti Lag OFF.", 3, "Anti Lag", "shield")
         end
     end})
 Misc:CreateToggle({Name = "Remove Gun FX", Icon = "sparkles", Flag = "MVSD_AntiLagFX", Default = true,
-    Callback = function(v) S.AntiLagFX = v AL.RemoveFX = v end})
+    Callback = function(v) S.AntiLagFX = v RN.AL.RemoveFX = v end})
 Misc:CreateToggle({Name = "Mute Spam Sounds", Icon = "bell", Flag = "MVSD_AntiLagSounds", Default = true,
-    Callback = function(v) S.AntiLagSounds = v AL.MuteSounds = v end})
+    Callback = function(v) S.AntiLagSounds = v RN.AL.MuteSounds = v end})
 Misc:CreateToggle({Name = "Remove BodyMovers / Constraints", Icon = "link", Flag = "MVSD_AntiLagConstraints", Default = true,
     Tooltip = "Destroys spam BodyPosition / BodyVelocity / AlignPosition / etc. that cause physics lag.",
     Callback = function(v)
         S.AntiLagConstraints = v
-        AL.RemoveConstraints = v
+        RN.AL.RemoveConstraints = v
     end})
 Misc:CreateToggle({Name = "Remove Heavy Debris", Icon = "trash-2", Flag = "MVSD_AntiLagHeavy", Default = true,
     Tooltip = "Destroys unanchored debris parts (no character / tool owner) that pile up and lag the client.",
     Callback = function(v)
         S.AntiLagHeavyParts = v
-        AL.RemoveHeavyDebris = v
+        RN.AL.RemoveHeavyDebris = v
     end})
 Misc:CreateSlider({Name = "Anti Lag Limit", Icon = "gauge", Min = 5, Max = 9999, Default = 15, Step = 1, Flag = "MVSD_AntiLagLimit",
     Format = function(v) return tostring(v) .. "/s" end,
-    Callback = function(v) S.AntiLagLimit = v AL.MaxObjectsPerSecond = v end})
+    Callback = function(v) S.AntiLagLimit = v RN.AL.MaxObjectsPerSecond = v end})
 
 -- // [10a] SERVER PANEL CONTROLS (from S7X Combat - SERVERS tab)
 Misc:CreateSection("Server Panel")
@@ -3564,12 +3711,12 @@ local tServerPanel = Misc:CreateToggle({
     Name = "Show Server Panel", Icon = "server", Flag = "RN_ServerPanelVis", Default = true,
     Tooltip = "Show/hide the floating Server frame (Server ID, Rejoin, Server Hop, Lowest Ping, Friends, Server List)",
     Callback = function(v)
-        spSetVisible(v)
+        RN.spSetVisible(v)
         Library:Notify(v and "Server Panel shown." or "Server Panel hidden.", 2, "Server Panel", v and "eye" or "eye-off")
     end})
 Misc:CreateButton({Name = "Collapse / Expand Server Panel", Icon = "chevron-down",
     Callback = function()
-        spSetOpen(not SP.open)
+        RN.spSetOpen(not RN.SP.open)
     end})
 Misc:CreateButton({Name = "Reset Server Panel Position", Icon = "navigation",
     Callback = function()
@@ -3579,7 +3726,7 @@ Misc:CreateButton({Name = "Reset Server Panel Position", Icon = "navigation",
 Misc:CreateButton({Name = "Refresh Server List", Icon = "refresh-cw",
     Tooltip = "Same action as the REFRESH LIST button inside the Server panel",
     Callback = function()
-        spRefreshServers(true)
+        RN.spRefreshServers(true)
     end})
 
 -- // [10b] AUTO FARM TAB
@@ -3591,8 +3738,8 @@ local tPadMon = Duel:CreateToggle({
     Tooltip = "Show/hide the floating Live Pad Monitor frame",
     Callback = function(v)
         S.PadMonitorVisible = v
-        pmSetVisible(v)
-        if v then updatePadMonitor(true) end
+        RN.pmSetVisible(v)
+        if v then RN.updatePadMonitor(true) end
         Library:Notify(v and "Pad Monitor shown." or "Pad Monitor hidden.", 2, "Pad Monitor", v and "eye" or "eye-off")
     end})
 Duel:CreateSlider({
@@ -3602,8 +3749,8 @@ Duel:CreateSlider({
     Callback = function(v) S.PadMonitorInterval = v end})
 Duel:CreateButton({Name = "Collapse / Expand Monitor", Icon = "chevron-down",
     Callback = function()
-        pmSetOpen(not PadMon.open)
-        if PadMon.open then updatePadMonitor(true) end
+        RN.pmSetOpen(not RN.PadMon.open)
+        if RN.PadMon.open then RN.updatePadMonitor(true) end
     end})
 Duel:CreateButton({Name = "Reset Monitor Position", Icon = "navigation",
     Callback = function()
@@ -3613,33 +3760,33 @@ Duel:CreateButton({Name = "Reset Monitor Position", Icon = "navigation",
 Duel:CreateButton({Name = "Force Refresh Detection", Icon = "refresh-cw",
     Tooltip = "Same action as the REFRESH button inside the monitor panel",
     Callback = function()
-        forceRefreshPads()
+        RN.forceRefreshPads()
         Library:Notify("Pad detection refreshed", 2, "Pad Monitor", "refresh-cw")
     end})
 
 Duel:CreateSection("Auto Farm Loop 1v1")
-farmToggles[2] = Duel:CreateToggle({
+RN.farmToggles[2] = Duel:CreateToggle({
     Name = "Loop 1v1 - Section 1 LEFT", Icon = "refresh-cw", Flag = "MVSD_Farm_S1Left", Default = false,
     Tooltip = "Account 1 picks LEFT. Teleports outside then onto the pad, Pauses during duels",
-    Callback = function(v) setFarm(2, v) end})
-farmToggles[1] = Duel:CreateToggle({
+    Callback = function(v) RN.setFarm(2, v) end})
+RN.farmToggles[1] = Duel:CreateToggle({
     Name = "Loop 1v1 - Section 1 RIGHT", Icon = "refresh-cw", Flag = "MVSD_Farm_S1Right", Default = false,
     Tooltip = "Account 2 picks RIGHT, Meets the LEFT account and duels automatically.",
-    Callback = function(v) setFarm(1, v) end})
-farmToggles[3] = Duel:CreateToggle({
+    Callback = function(v) RN.setFarm(1, v) end})
+RN.farmToggles[3] = Duel:CreateToggle({
     Name = "Loop 1v1 - Section 2 LEFT", Icon = "refresh-cw", Flag = "MVSD_Farm_S2Left", Default = false,
     Tooltip = "Section 2 left pad loop",
-    Callback = function(v) setFarm(3, v) end})
-farmToggles[4] = Duel:CreateToggle({
+    Callback = function(v) RN.setFarm(3, v) end})
+RN.farmToggles[4] = Duel:CreateToggle({
     Name = "Loop 1v1 - Section 2 RIGHT", Icon = "refresh-cw", Flag = "MVSD_Farm_S2Right", Default = false,
     Tooltip = "Section 2 right pad loop",
-    Callback = function(v) setFarm(4, v) end})
+    Callback = function(v) RN.setFarm(4, v) end})
 
-farmStatusPara = Duel:CreateParagraph({ Title = "Farm Status", Content = buildFarmStatus(), Icon = "activity" })
+RN.farmStatusPara = Duel:CreateParagraph({ Title = "Farm Status", Content = RN.buildFarmStatus(), Icon = "activity" })
 
 Duel:CreateButton({Name = "Stop All Farm Loops", Icon = "x-circle",
     Callback = function()
-        stopAllFarm()
+        RN.stopAllFarm()
         Library:Notify("All farm loops stopped.", 3, "Duel", "x-circle")
     end})
 
@@ -3657,19 +3804,19 @@ Duel:CreateSlider({Name = "Loop Check Interval", Icon = "timer", Min = 0.5, Max 
 Duel:CreateSection("Go to Pad Duels (Manual)")
 Duel:CreateButton({Name = "Go To Empty Pad 1v1", Icon = "navigation",
     Tooltip = "Automatically picks a Free pad (never a full one)",
-    Callback = function() task.spawn(gotoPadSmart, "1v1") end})
+    Callback = function() task.spawn(RN.gotoPadSmart, "1v1") end})
 Duel:CreateButton({Name = "Go To Empty Pad 2v2", Icon = "navigation",
-    Callback = function() task.spawn(gotoPadSmart, "2v2") end})
+    Callback = function() task.spawn(RN.gotoPadSmart, "2v2") end})
 Duel:CreateButton({Name = "Go To Empty Pad 3v3", Icon = "navigation",
-    Callback = function() task.spawn(gotoPadSmart, "3v3") end})
+    Callback = function() task.spawn(RN.gotoPadSmart, "3v3") end})
 Duel:CreateButton({Name = "Go To Empty Pad 4v4", Icon = "navigation",
-    Callback = function() task.spawn(gotoPadSmart, "4v4") end})
+    Callback = function() task.spawn(RN.gotoPadSmart, "4v4") end})
 Duel:CreateToggle({
     Name = "Auto Walk to Duel Pads", Icon = "navigation", Flag = "MVSD_AutoWalkPads", Default = false,
     Tooltip = "Automatically walks (noclip, speed 35) to a duel pad that needs 1 more player, then waits there. Re-queues automatically after every duel.",
-    Callback = function(v) awSetEnabled(v) end})
+    Callback = function(v) RN.awSetEnabled(v) end})
 Duel:CreateButton({Name = "Stop Walking", Icon = "x-circle",
-    Callback = function() RN_Walk.cancel = true Library:Notify("Walk cancelled", 2, "Duel", "x-circle") end})
+    Callback = function() RN.RN_Walk.cancel = true Library:Notify("Walk cancelled", 2, "Duel", "x-circle") end})
 
 -- // [10c] MODIFICATION TAB (gun + ability cooldown sliders, from Rivo Hub)
 local Mod = Window:CreateTab("Modification", "zap")
@@ -3679,13 +3826,13 @@ Mod:CreateSlider({
     Name = "Gun Cooldown", Icon = "timer", Flag = "MVSD_Mod_GunCD",
     Min = 0, Max = 5, Default = 2.50, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
-    Tooltip = "Fire cooldown of your gun. 0.00 = no cooldown (Remove Gun Cooldown).",
-    Callback = function(v) modSetGunCD(v) end})
+    Tooltip = "PENDING until Execute: set the slider, then press Execute Gun Cooldown.\n0.00 = no cooldown (Remove Gun Cooldown).",
+    Callback = function(v) RN.modSetGunCD(v) end})
 Mod:CreateButton({Name = "Execute Gun Cooldown", Icon = "zap",
     Tooltip = "Runs the Gun Cooldown slider value NOW on every gun you currently have.",
     Callback = function()
-        local n = modApplyGunCD()
-        Library:Notify(string.format("Gun Cooldown executed: %.2fs (%d gun%s)", MOD.GunCD or 0, n, n == 1 and "" or "s"), 3, "Modification", "zap")
+        local n = RN.modApplyGunCD()
+        Library:Notify(string.format("Gun Cooldown executed: %.2fs (%d gun%s)", RN.MOD.GunCD or 0, n, n == 1 and "" or "s"), 3, "Modification", "zap")
     end})
 
 Mod:CreateSection("Abilities Cooldown")
@@ -3693,38 +3840,38 @@ Mod:CreateSlider({
     Name = "Dash Cooldown", Icon = "timer", Flag = "MVSD_Mod_DashCD",
     Min = 0, Max = 10, Default = 6, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
-    Tooltip = "Dash ability cooldown. 0.00 = no cooldown.",
-    Callback = function(v) modSetAbility("DashCooldown", v) end})
+    Tooltip = "PENDING until Execute: set the slider, then press Execute Dash Cooldown.\n0.00 = no cooldown.",
+    Callback = function(v) RN.modSetAbility("DashCooldown", v) end})
 Mod:CreateButton({Name = "Execute Dash Cooldown", Icon = "zap",
     Tooltip = "Runs the Dash Cooldown slider value NOW.",
-    Callback = function() modExecAbility("DashCooldown", "Dash") end})
+    Callback = function() RN.modExecAbility("DashCooldown", "Dash") end})
 Mod:CreateSlider({
     Name = "Sprint Cooldown", Icon = "timer", Flag = "MVSD_Mod_SprintCD",
     Min = 0, Max = 20, Default = 15, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
-    Tooltip = "Sprint ability cooldown. 0.00 = no cooldown.",
-    Callback = function(v) modSetAbility("SprintCooldown", v) end})
+    Tooltip = "PENDING until Execute: set the slider, then press Execute Sprint Cooldown.\n0.00 = no cooldown.",
+    Callback = function(v) RN.modSetAbility("SprintCooldown", v) end})
 Mod:CreateButton({Name = "Execute Sprint Cooldown", Icon = "zap",
     Tooltip = "Runs the Sprint Cooldown slider value NOW.",
-    Callback = function() modExecAbility("SprintCooldown", "Sprint") end})
+    Callback = function() RN.modExecAbility("SprintCooldown", "Sprint") end})
 Mod:CreateSlider({
     Name = "Shroud Cooldown", Icon = "timer", Flag = "MVSD_Mod_ShroudCD",
     Min = 0, Max = 10, Default = 7, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
-    Tooltip = "Shroud ability cooldown. 0.00 = no cooldown.",
-    Callback = function(v) modSetAbility("ShroudCooldown", v) end})
+    Tooltip = "PENDING until Execute: set the slider, then press Execute Shroud Cooldown.\n0.00 = no cooldown.",
+    Callback = function(v) RN.modSetAbility("ShroudCooldown", v) end})
 Mod:CreateButton({Name = "Execute Shroud Cooldown", Icon = "zap",
     Tooltip = "Runs the Shroud Cooldown slider value NOW.",
-    Callback = function() modExecAbility("ShroudCooldown", "Shroud") end})
+    Callback = function() RN.modExecAbility("ShroudCooldown", "Shroud") end})
 Mod:CreateSlider({
     Name = "Soul Reaper Cooldown", Icon = "timer", Flag = "MVSD_Mod_SoulReapCD",
     Min = 0, Max = 7, Default = 4, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
-    Tooltip = "Soul Reaper combat delay. 0.00 = no delay.",
-    Callback = function(v) modSetAbility("SoulReapCombatDelay", v) end})
+    Tooltip = "PENDING until Execute: set the slider, then press Execute Soul Reaper Cooldown.\n0.00 = no delay.",
+    Callback = function(v) RN.modSetAbility("SoulReapCombatDelay", v) end})
 Mod:CreateButton({Name = "Execute Soul Reaper Cooldown", Icon = "zap",
     Tooltip = "Runs the Soul Reaper Cooldown slider value NOW.",
-    Callback = function() modExecAbility("SoulReapCombatDelay", "Soul Reaper") end})
+    Callback = function() RN.modExecAbility("SoulReapCombatDelay", "Soul Reaper") end})
 
 -- // [10d] GUIDE TAB (V8 NEW)
 -- All info paragraphs organized neatly by section
@@ -3776,11 +3923,15 @@ Guide:CreateParagraph({Title = "Auto Walk to Duel Pads", Icon = "navigation",
 
 Guide:CreateSection("Modification")
 Guide:CreateParagraph({Title = "Gun & Abilities Cooldown", Icon = "zap",
-    Content = "Gun Cooldown: sets your gun fire cooldown. 0.00 = no cooldown (Remove Gun Cooldown).\n\nAbilities Cooldown: sets Dash, Sprint, Shroud and Soul Reaper cooldowns. 0.00 = no cooldown.\n\nAll sliders run from 0.00 to 5.00 in 0.01 steps.\nEXECUTE buttons: run the slider value NOW - the Gun button re-applies the cooldown to every gun you hold, the ability buttons write the value straight into AbilityConfig.\nChanges also cover guns / abilities you equip later.\nEverything is restored to normal when the script is destroyed."})
+    Content = "Sliders are PENDING: moving a slider alone does NOTHING.\nFlow: set the slider -> press its EXECUTE button -> the value takes effect.\nExecute Gun Cooldown: applies the cooldown to every gun you hold.\nExecute Dash / Sprint / Shroud / Soul Reaper: writes the value straight into AbilityConfig (join a match first).\nThe last EXECUTED value keeps covering guns / abilities you RN.equip later.\nChanging a slider again after Execute stays PENDING until you press Execute again.\nEverything is restored to normal when the script is destroyed."})
+
+Guide:CreateSection("Emergency")
+Guide:CreateParagraph({Title = "Unstuck Round (V15)", Icon = "life-buoy",
+    Content = "Fixes the frozen state after very long sessions (can't shoot, can't hold gun/knife, can't move, match HUD stuck after the round ended, players from another match visible).\n\nIt turns every combat feature off and resets your character - the server then respawns you with a clean state, no rejoin needed in most cases.\nIf the freeze persists, use REJOIN in the Server Panel."})
 
 Guide:CreateSection("Keybinds")
 Guide:CreateParagraph({Title = "Keybind Reference", Icon = "key",
-    Content = "Combat:\n- G = Kill All Gun toggle\n- H = Kill All Knife toggle\n- T = Crash All toggle\n- Y = Auto Shoot toggle\n- J = Silent Aim toggle\n- V = Auto Equip Gun toggle\n- U = Auto Unanchor toggle\n\nAnti Lag:\n- K = Anti Lag toggle\n\nFarm:\n- F3 = Farm Section 1 Left\n- F4 = Farm Section 1 Right\n- F5 = Farm Section 2 Left\n- F7 = Farm Section 2 Right\n\nInterface:\n- RightShift = Toggle whole UI\n- RightControl = Hide/Show Interface"})
+    Content = "Combat:\n- G = Kill All Gun toggle\n- H = Kill All Knife toggle\n- T = Crash All toggle\n- Y = Auto Shoot toggle\n- V = Auto Equip Gun toggle\n- U = Auto Unanchor toggle\n\nAnti Lag:\n- K = Anti Lag toggle\n\nFarm:\n- F3 = Farm Section 1 Left\n- F4 = Farm Section 1 Right\n- F5 = Farm Section 2 Left\n- F7 = Farm Section 2 Right\n\nInterface:\n- RightShift = Toggle whole UI\n- RightControl = Hide/Show Interface"})
 
 -- // [11] KEYBIND TAB
 local function bindNotify(label, state, icon)
@@ -3820,8 +3971,8 @@ Binds:CreateKeybind({Name = "Auto Equip Gun", Icon = "package", Flag = "Bind_Aut
     CurrentKeybind = Enum.KeyCode.V, Tooltip = "Toggle Auto Equip Gun ON/OFF",
     Callback = function()
         if tAutoEquipGun then
-            tAutoEquipGun:Set(not AutoEquipGun.Enabled)
-            bindNotify("Auto Equip Gun", AutoEquipGun.Enabled, "package")
+            tAutoEquipGun:Set(not RN.AutoEquipGun.Enabled)
+            bindNotify("Auto Equip Gun", RN.AutoEquipGun.Enabled, "package")
         end
     end})
 Binds:CreateKeybind({Name = "Auto Unanchor", Icon = "unlock", Flag = "Bind_Unanchor",
@@ -3847,7 +3998,7 @@ Binds:CreateSection("Farm Binds")
 Binds:CreateKeybind({Name = "Farm S1 Left", Icon = "refresh-cw", Flag = "Bind_FarmS1L",
     CurrentKeybind = Enum.KeyCode.F3, Tooltip = "Toggle Farm Loop Section 1 LEFT",
     Callback = function()
-        local t = farmToggles[2]
+        local t = RN.farmToggles[2]
         if t then
             t:Set(not S.FarmEnabled[2])
             bindNotify("Farm S1 Left", S.FarmEnabled[2], "refresh-cw")
@@ -3856,7 +4007,7 @@ Binds:CreateKeybind({Name = "Farm S1 Left", Icon = "refresh-cw", Flag = "Bind_Fa
 Binds:CreateKeybind({Name = "Farm S1 Right", Icon = "refresh-cw", Flag = "Bind_FarmS1R",
     CurrentKeybind = Enum.KeyCode.F4, Tooltip = "Toggle Farm Loop Section 1 RIGHT",
     Callback = function()
-        local t = farmToggles[1]
+        local t = RN.farmToggles[1]
         if t then
             t:Set(not S.FarmEnabled[1])
             bindNotify("Farm S1 Right", S.FarmEnabled[1], "refresh-cw")
@@ -3865,7 +4016,7 @@ Binds:CreateKeybind({Name = "Farm S1 Right", Icon = "refresh-cw", Flag = "Bind_F
 Binds:CreateKeybind({Name = "Farm S2 Left", Icon = "refresh-cw", Flag = "Bind_FarmS2L",
     CurrentKeybind = Enum.KeyCode.F5, Tooltip = "Toggle Farm Loop Section 2 LEFT",
     Callback = function()
-        local t = farmToggles[3]
+        local t = RN.farmToggles[3]
         if t then
             t:Set(not S.FarmEnabled[3])
             bindNotify("Farm S2 Left", S.FarmEnabled[3], "refresh-cw")
@@ -3874,7 +4025,7 @@ Binds:CreateKeybind({Name = "Farm S2 Left", Icon = "refresh-cw", Flag = "Bind_Fa
 Binds:CreateKeybind({Name = "Farm S2 Right", Icon = "refresh-cw", Flag = "Bind_FarmS2R",
     CurrentKeybind = Enum.KeyCode.F7, Tooltip = "Toggle Farm Loop Section 2 RIGHT",
     Callback = function()
-        local t = farmToggles[4]
+        local t = RN.farmToggles[4]
         if t then
             t:Set(not S.FarmEnabled[4])
             bindNotify("Farm S2 Right", S.FarmEnabled[4], "refresh-cw")
@@ -3894,52 +4045,89 @@ Binds:CreateToggle({Name = "Show Net Performance", Icon = "activity", Flag = "RN
 Binds:CreateToggle({Name = "Show Pad Monitor", Icon = "grid", Flag = "RN_ShowPadMonitor", Default = true,
     Callback = function(v)
         S.PadMonitorVisible = v
-        pmSetVisible(v)
+        RN.pmSetVisible(v)
         if tPadMon then pcall(function() tPadMon:Set(v) end) end
     end})
 Binds:CreateToggle({Name = "Show Server Panel", Icon = "server", Flag = "RN_ShowServerPanel", Default = true,
     Callback = function(v)
-        spSetVisible(v)
+        RN.spSetVisible(v)
         if tServerPanel then pcall(function() tServerPanel:Set(v) end) end
     end})
+
+-- // [10e] EMERGENCY UNSTUCK (V15)
+-- Fixes the frozen state after long sessions: can't shoot / hold gun or
+-- knife, can't move, match HUD stuck after the round ended, or players
+-- from another match becoming visible. Turns every combat feature off
+-- and resets the character so the server respawns us cleanly - no
+-- rejoin needed in most cases.
+Main:CreateSection("Emergency / Unstuck")
+local function emergencyUnstuck()
+    -- 1) every combat feature OFF through its UI toggle (callbacks run too)
+    local offs = { tAutoShoot, tKillGun, tKillKnife, tCrashAll, tAutoEquipGun, tUnanchor, tAntiLag, tLag }
+    for _, t in ipairs(offs) do
+        if t and t.Set then pcall(function() t:Set(false) end) end
+    end
+    -- direct flags as a safety net
+    S.AutoShootEnabled = false
+    S.KillGunEnabled = false
+    S.KillKnifeEnabled = false
+    S.CrashAllEnabled = false
+    S.LagEnabled = false
+    S.AutoUnanchor = false
+    pcall(function() RN.crashReset() end)
+    if RN.AutoEquipGun then RN.AutoEquipGun.Enabled = false end
+    pcall(function() RN.awSetEnabled(false) end)
+    pcall(function() RN.stopAllFarm() end)
+    -- 2) clear leftover visuals
+    pcall(function() RN.clearTracers() end)
+    -- 3) reset the character -> the server respawns us with clean state
+    Library:Notify("Emergency reset sent - wait ~3s for respawn.", 5, "Unstuck", "life-buoy")
+    local char = LocalPlayer.Character
+    if char then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Dead) end) end
+        task.wait(0.25)
+        char = LocalPlayer.Character
+        if char then pcall(function() char:BreakJoints() end) end
+    end
+    Library:Notify("Still frozen? Use REJOIN in the Server Panel.", 7, "Unstuck", "alert-triangle")
+end
+Main:CreateButton({Name = "Unstuck Round (Fix Frozen Character)", Icon = "life-buoy",
+    Tooltip = "Fixes the freeze that can appear after long sessions:\ncan't shoot / hold gun or knife, can't move, match HUD stuck after the round ended, or players from another match becoming visible.\n\nTurns every combat feature OFF and resets your character so the server respawns you cleanly.\nIf it does not help, REJOIN from the Server Panel.",
+    Callback = function() task.spawn(emergencyUnstuck) end})
 
 setKeybindList(not IS_MOBILE)
 setQuickBar(not IS_MOBILE)
 setNetStats(not IS_MOBILE)
-pmSetVisible(true)
+RN.pmSetVisible(true)
 
 task.defer(applyGates)
 task.defer(function()
-    forceRefreshPads()
+    RN.forceRefreshPads()
 end)
+
+end
 
 -- // [12] CLEANUP ON DESTROY
 if Window._extraCleanups then
     table.insert(Window._extraCleanups, function()
-        stopAllFarm()
+        RN.stopAllFarm()
         S.KillGunEnabled = false
         S.KillKnifeEnabled = false
         S.KnifeReachAssist = false
         S.CrashAllEnabled = false
         S.LagEnabled = false
-        ESP.Enabled = false
-        AutoEquipGun.Enabled = false
-        awSetEnabled(false)
-        modRestoreAll()
-        espClearAll()
-        clearTracers()
-        pcall(function() if ESP_FOLDER and ESP_FOLDER.Parent then ESP_FOLDER:Destroy() end end)
-        pcall(function() if PadMon.frame and PadMon.frame.Parent then PadMon.frame:Destroy() end end)
-        pcall(function() if PadMon.ownGui and PadMon.ownGui.Parent then PadMon.ownGui:Destroy() end end)
-        pcall(function() if SP.frame and SP.frame.Parent then SP.frame:Destroy() end end)
-        pcall(function() if SP.ownGui and SP.ownGui.Parent then SP.ownGui:Destroy() end end)
-        pcall(function()
-            if AimEnv.RN_SilentHooked then
-                local mt = getrawmetatable(game)
-                setreadonly(mt, false)
-                setreadonly(mt, true)
-            end
-        end)
+        RN.ESP.Enabled = false
+        RN.AutoEquipGun.Enabled = false
+        RN.awSetEnabled(false)
+        RN.modRestoreAll()
+        RN.espClearAll()
+        RN.clearTracers()
+        pcall(function() if RN.ESP_FOLDER and RN.ESP_FOLDER.Parent then RN.ESP_FOLDER:Destroy() end end)
+        pcall(function() if RN.PadMon.frame and RN.PadMon.frame.Parent then RN.PadMon.frame:Destroy() end end)
+        pcall(function() if RN.PadMon.ownGui and RN.PadMon.ownGui.Parent then RN.PadMon.ownGui:Destroy() end end)
+        pcall(function() if RN.SP.frame and RN.SP.frame.Parent then RN.SP.frame:Destroy() end end)
+        pcall(function() if RN.SP.ownGui and RN.SP.ownGui.Parent then RN.SP.ownGui:Destroy() end end)
     end)
 end
 
@@ -3972,6 +4160,3 @@ task.spawn(function()
 end)
 
 Library:Notify("Thank you for using this script!", 6, "Ro-Netrium", "flame")
-
-task.wait(2)
-loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/fJoKiecq-LOCALRNET/refs/heads/main/7gTbA5Yy-Silent%20aim.lua"))()
