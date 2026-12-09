@@ -419,8 +419,8 @@ local EVENT_CYCLE = {
 
 local UserInputService = game:GetService("UserInputService")
 
-local epState = { seqPos = nil, activeIdx = nil, activeKey = nil, activeName = nil, activeSince = nil, lastEnded = nil }
-local epSeen, epHistory = {}, {}
+local epState = { seqPos = nil, activeIdx = nil, activeKey = nil, activeName = nil, activeSince = nil }
+local epSeen = {}
 
 local function epMarkerPresent(slot)
     for _, m in ipairs(slot.markers) do
@@ -453,14 +453,6 @@ local function epFmt(sec)
     return sec .. "s"
 end
 
-local function epAvgDuration(name)
-    local h = epHistory[name]
-    if not h or #h == 0 then return nil end
-    local sum = 0
-    for _, d in ipairs(h) do sum += d end
-    return sum / #h
-end
-
 local function epScan()
     local now = os.clock()
     local present = {}
@@ -484,13 +476,7 @@ local function epScan()
     end
     if epState.activeKey ~= activeKey then
         if epState.activeKey then
-            -- remember how long the previous event lasted (used for estimates)
-            local dur = now - (epState.activeSince or now)
-            local h = epHistory[epState.activeName] or {}
-            table.insert(h, dur)
-            if #h > 4 then table.remove(h, 1) end
-            epHistory[epState.activeName] = h
-            epState.lastEnded = now
+            -- remember where we are in the cycle (used for the next-map prediction)
             epState.seqPos = epState.activeIdx
         end
         epState.activeKey = activeKey
@@ -595,7 +581,7 @@ do
     panelSub.Size = UDim2.new(1, -50, 0, 12)
     panelSub.Position = UDim2.new(0, 10, 0, 17)
     panelSub.BackgroundTransparency = 1
-    panelSub.Text = "Survive Area 51 | Portal Prediction"
+    panelSub.Text = "Survive Area 51 | Live Portal Status"
     panelSub.TextColor3 = Color3.fromRGB(140, 140, 148)
     panelSub.Font = Enum.Font.Gotham
     panelSub.TextSize = 10
@@ -642,7 +628,7 @@ do
         v.Size = UDim2.new(1, -84, 0, 14)
         v.Position = UDim2.new(0, 72, 0, y)
         v.BackgroundTransparency = 1
-        v.Text = "--"
+        v.Text = "-"
         v.TextColor3 = Color3.fromRGB(235, 235, 240)
         v.Font = Enum.Font.GothamMedium
         v.TextSize = 11
@@ -709,6 +695,9 @@ do
     end)
 end
 
+--// LIVE WORKSPACE STATE ONLY: every row stays '-' until a portal/event
+--// marker really exists in the workspace, and resets to '-' the moment
+--// the portal closes / the marker is removed (no fake time estimates).
 local function epUpdate()
     epScan()
     local now = os.clock()
@@ -718,54 +707,41 @@ local function epUpdate()
         epCurGun.Text = slot.gun
         epCurType.Text = slot.kind
         epCurStatus.Text = "Active " .. epFmt(now - (epState.activeSince or now))
-    else
-        epCurName.Text = "--"
-        epCurGun.Text = "--"
-        epCurType.Text = "--"
-        if epState.lastEnded then
-            epCurStatus.Text = "Idle " .. epFmt(now - epState.lastEnded) .. " (waiting)"
-        else
-            epCurStatus.Text = "Waiting for events..."
-        end
-    end
 
-    local preds = epPredictNext()
-    if preds then
-        local names, guns, kinds = {}, {}, {}
-        for _, idx in ipairs(preds) do
-            local s = EVENT_CYCLE[idx]
-            table.insert(names, s.name)
-            table.insert(guns, s.gun)
-            table.insert(kinds, s.kind)
-        end
-        epNextName.Text = table.concat(names, " / ")
-        epNextGun.Text = table.concat(guns, " / ")
-        epNextType.Text = table.concat(kinds, " / ")
-    else
-        epNextName.Text = "Waiting for first event..."
-        epNextGun.Text = "--"
-        epNextType.Text = "--"
-    end
-
-    local timer = epScanGameTimer()
-    if timer then
-        epNextIn.Text = timer
-    elseif epState.activeIdx then
-        local slot = EVENT_CYCLE[epState.activeIdx]
-        local avg = epAvgDuration(slot.name)
-        if avg then
-            epNextIn.Text = "~" .. epFmt(math.max(0, avg - (now - (epState.activeSince or now))))
+        local preds = epPredictNext()
+        if preds then
+            local names, guns, kinds = {}, {}, {}
+            for _, idx in ipairs(preds) do
+                local s = EVENT_CYCLE[idx]
+                table.insert(names, s.name)
+                table.insert(guns, s.gun)
+                table.insert(kinds, s.kind)
+            end
+            epNextName.Text = table.concat(names, " / ")
+            epNextGun.Text = table.concat(guns, " / ")
+            epNextType.Text = table.concat(kinds, " / ")
         else
-            epNextIn.Text = "--"
+            epNextName.Text = "-"
+            epNextGun.Text = "-"
+            epNextType.Text = "-"
         end
+        local timer = epScanGameTimer()
+        epNextIn.Text = timer or "-"
     else
-        epNextIn.Text = "--"
+        epCurName.Text = "-"
+        epCurGun.Text = "-"
+        epCurType.Text = "-"
+        epCurStatus.Text = "-"
+        epNextName.Text = "-"
+        epNextGun.Text = "-"
+        epNextType.Text = "-"
+        epNextIn.Text = "-"
     end
 end
 
 local eventPanelToggle = MainTab:CreateToggle({
     Name = "Show Event Monitor Panel", Icon = "timer", Flag = "EventPanel", Default = true,
-    Tooltip = "Own quick-bar style panel: current map/event + gun + type, next event prediction (2 predictions when a RandomEvent can be skipped), uptime, countdown and a REFRESH button. Drag it anywhere via the title bar.",
+    Tooltip = "Live workspace check: Map / Gun / Type / Status appear ONLY while a portal or event really exists in the workspace and reset to '-' when it closes. Next map prediction (2 when a RandomEvent can be skipped) shows only while an event is active. REFRESH button included. Drag it anywhere via the title bar.",
     Callback = function(v)
         if eventPanelGui then eventPanelGui.Enabled = v end
         if v then StartLoop("EventPanelTick", 1, epUpdate) else StopLoop("EventPanelTick") end
@@ -795,6 +771,292 @@ task.spawn(function()
     while not Library._destroyed do task.wait(1) end
     if epDragConn then pcall(function() epDragConn:Disconnect() end) end
     if eventPanelGui then pcall(function() eventPanelGui:Destroy() end) end
+end)
+
+--// ==========================================================
+--// [V3.4] SUPPLY DETECTOR PANEL (same live-workspace method as
+--// the event monitor: rows are filled ONLY while a real supply
+--// exists in the workspace, and reset to '-' the moment it is gone)
+--// ==========================================================
+MainTab:CreateSection("Supply Detector")
+
+--// Real supplies are marked by workspace.SupplyCrate.SupplyScript and
+--// workspace.SupplyBall.SupplyScript (workspace.Ground is checked too)
+local SUPPLY_NAMES = { "SupplyCrate", "SupplyBall" }
+local SUPPLY_SPAWN_STATUS = "Spawns every 90s"
+
+local function findSupplyObjects()
+    -- returns { SupplyCrate = {obj,...}, SupplyBall = {obj,...} }
+    local found = {}
+    local function addObj(obj)
+        local list = found[obj.Name] or {}
+        table.insert(list, obj)
+        found[obj.Name] = list
+    end
+    -- direct children of Workspace (workspace.SupplyCrate.SupplyScript)
+    for _, obj in ipairs(Workspace:GetChildren()) do
+        if (obj.Name == "SupplyCrate" or obj.Name == "SupplyBall")
+            and obj:FindFirstChild("SupplyScript") then
+            addObj(obj)
+        end
+    end
+    -- inside workspace.Ground (direct + recursive, supplies may be nested there)
+    local ground = Workspace:FindFirstChild("Ground")
+    if ground then
+        for _, obj in ipairs(ground:GetChildren()) do
+            if (obj.Name == "SupplyCrate" or obj.Name == "SupplyBall")
+                and obj:FindFirstChild("SupplyScript") then
+                addObj(obj)
+            end
+        end
+        for _, name in ipairs(SUPPLY_NAMES) do
+            if not found[name] then
+                local obj = ground:FindFirstChild(name, true)
+                if obj and obj:FindFirstChild("SupplyScript") then
+                    found[name] = { obj }
+                end
+            end
+        end
+    end
+    return found
+end
+
+local function getSupplyPosition(obj)
+    if not obj then return nil end
+    if obj:IsA("BasePart") then return obj.Position end
+    if obj:IsA("Model") then
+        local ok, pivot = pcall(function() return obj:GetPivot() end)
+        if ok and pivot then return pivot.Position end
+        local part = obj:FindFirstChildWhichIsA("BasePart", true)
+        if part then return part.Position end
+    end
+    return nil
+end
+
+--// panel GUI (drag it anywhere via the title bar)
+local supplyPanelGui = nil
+local spCurType, spCurStuds, spCurStatus
+local spCloseBtn, spRefreshBtn, spDragConn
+
+do
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        local old = pg:FindFirstChild("RN51_SupplyPanel")
+        if old then old:Destroy() end
+    end
+
+    supplyPanelGui = Instance.new("ScreenGui")
+    supplyPanelGui.Name = "RN51_SupplyPanel"
+    supplyPanelGui.ResetOnSpawn = false
+    supplyPanelGui.DisplayOrder = 999
+    supplyPanelGui.Enabled = true
+
+    local panel = Instance.new("Frame")
+    panel.Name = "Panel"
+    panel.Size = UDim2.new(0, 270, 0, 150)
+    panel.Position = UDim2.new(1, -285, 0.5, 138)
+    panel.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+    panel.BorderSizePixel = 0
+    panel.Active = true
+    panel.Parent = supplyPanelGui
+    Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 8)
+    local panelStroke = Instance.new("UIStroke", panel)
+    panelStroke.Color = Color3.fromRGB(70, 70, 80)
+    panelStroke.Thickness = 1
+
+    local titleBar = Instance.new("Frame")
+    titleBar.Name = "TitleBar"
+    titleBar.Size = UDim2.new(1, 0, 0, 32)
+    titleBar.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
+    titleBar.BorderSizePixel = 0
+    titleBar.Parent = panel
+    Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 8)
+
+    local panelTitle = Instance.new("TextLabel")
+    panelTitle.Size = UDim2.new(1, -50, 0, 15)
+    panelTitle.Position = UDim2.new(0, 10, 0, 3)
+    panelTitle.BackgroundTransparency = 1
+    panelTitle.Text = "SUPPLY DETECTOR"
+    panelTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+    panelTitle.Font = Enum.Font.GothamBold
+    panelTitle.TextSize = 13
+    panelTitle.TextXAlignment = Enum.TextXAlignment.Left
+    panelTitle.Parent = titleBar
+
+    local panelSub = Instance.new("TextLabel")
+    panelSub.Size = UDim2.new(1, -50, 0, 12)
+    panelSub.Position = UDim2.new(0, 10, 0, 17)
+    panelSub.BackgroundTransparency = 1
+    panelSub.Text = "Survive Area 51 | Live Supply Check"
+    panelSub.TextColor3 = Color3.fromRGB(140, 140, 148)
+    panelSub.Font = Enum.Font.Gotham
+    panelSub.TextSize = 10
+    panelSub.TextXAlignment = Enum.TextXAlignment.Left
+    panelSub.Parent = titleBar
+
+    spCloseBtn = Instance.new("TextButton")
+    spCloseBtn.Size = UDim2.new(0, 24, 0, 24)
+    spCloseBtn.Position = UDim2.new(1, -28, 0, 4)
+    spCloseBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
+    spCloseBtn.Text = "X"
+    spCloseBtn.TextColor3 = Color3.fromRGB(255, 120, 120)
+    spCloseBtn.Font = Enum.Font.GothamBold
+    spCloseBtn.TextSize = 12
+    spCloseBtn.BorderSizePixel = 0
+    spCloseBtn.Parent = titleBar
+    Instance.new("UICorner", spCloseBtn).CornerRadius = UDim.new(0, 6)
+
+    local function spSectionHeader(y, text, color)
+        local h = Instance.new("TextLabel")
+        h.Size = UDim2.new(1, -20, 0, 14)
+        h.Position = UDim2.new(0, 10, 0, y)
+        h.BackgroundTransparency = 1
+        h.Text = text
+        h.TextColor3 = color
+        h.Font = Enum.Font.GothamBold
+        h.TextSize = 11
+        h.TextXAlignment = Enum.TextXAlignment.Left
+        h.Parent = panel
+    end
+
+    local function spRow(y, keyText)
+        local k = Instance.new("TextLabel")
+        k.Size = UDim2.new(0, 58, 0, 14)
+        k.Position = UDim2.new(0, 10, 0, y)
+        k.BackgroundTransparency = 1
+        k.Text = keyText
+        k.TextColor3 = Color3.fromRGB(150, 150, 158)
+        k.Font = Enum.Font.Gotham
+        k.TextSize = 11
+        k.TextXAlignment = Enum.TextXAlignment.Left
+        k.Parent = panel
+        local v = Instance.new("TextLabel")
+        v.Size = UDim2.new(1, -84, 0, 14)
+        v.Position = UDim2.new(0, 72, 0, y)
+        v.BackgroundTransparency = 1
+        v.Text = "-"
+        v.TextColor3 = Color3.fromRGB(235, 235, 240)
+        v.Font = Enum.Font.GothamMedium
+        v.TextSize = 11
+        v.TextXAlignment = Enum.TextXAlignment.Left
+        v.TextTruncate = Enum.TextTruncate.AtEnd
+        v.Parent = panel
+        return v
+    end
+
+    spSectionHeader(38, "ACTIVE SUPPLY", Color3.fromRGB(255, 204, 0))
+    spCurType = spRow(56, "Type:")
+    spCurStuds = spRow(72, "Studs:")
+    spCurStatus = spRow(88, "Status:")
+
+    spRefreshBtn = Instance.new("TextButton")
+    spRefreshBtn.Size = UDim2.new(1, -20, 0, 26)
+    spRefreshBtn.Position = UDim2.new(0, 10, 0, 110)
+    spRefreshBtn.BackgroundColor3 = Color3.fromRGB(46, 230, 110)
+    spRefreshBtn.Text = "REFRESH PANEL"
+    spRefreshBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+    spRefreshBtn.Font = Enum.Font.GothamBold
+    spRefreshBtn.TextSize = 12
+    spRefreshBtn.BorderSizePixel = 0
+    spRefreshBtn.Parent = panel
+    Instance.new("UICorner", spRefreshBtn).CornerRadius = UDim.new(0, 6)
+
+    -- dragging (title bar)
+    local dragging = false
+    local dragStart, startPos = nil, nil
+    titleBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = panel.Position
+        end
+    end)
+    titleBar.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+    spDragConn = UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            panel.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    pcall(function()
+        supplyPanelGui.Parent = LocalPlayer:WaitForChild("PlayerGui", 10)
+    end)
+end
+
+--// rows stay '-' until the supply really exists in the workspace
+local function spUpdate()
+    local found = findSupplyObjects()
+    local hrp = getHRP()
+    local types, bestDist = {}, nil
+    for _, name in ipairs(SUPPLY_NAMES) do
+        local list = found[name]
+        if list then
+            table.insert(types, name)
+            if hrp then
+                for _, obj in ipairs(list) do
+                    local pos = getSupplyPosition(obj)
+                    if pos then
+                        local dist = (hrp.Position - pos).Magnitude
+                        if not bestDist or dist < bestDist then bestDist = dist end
+                    end
+                end
+            end
+        end
+    end
+    if #types > 0 then
+        spCurType.Text = table.concat(types, " / ")
+        spCurStuds.Text = bestDist and (math.floor(bestDist) .. " m") or "-"
+        spCurStatus.Text = SUPPLY_SPAWN_STATUS
+    else
+        spCurType.Text = "-"
+        spCurStuds.Text = "-"
+        spCurStatus.Text = "-"
+    end
+end
+
+local supplyPanelToggle = MainTab:CreateToggle({
+    Name = "Show Supply Detector Panel", Icon = "package", Flag = "SupplyPanel", Default = true,
+    Tooltip = "Live workspace check for SupplyCrate / SupplyBall (must contain SupplyScript). Type, Studs (distance from you) and Status appear only while the supply exists and reset to '-' when it disappears. Drag it anywhere via the title bar.",
+    Callback = function(v)
+        if supplyPanelGui then supplyPanelGui.Enabled = v end
+        if v then StartLoop("SupplyPanelTick", 0.5, spUpdate) else StopLoop("SupplyPanelTick") end
+    end,
+})
+-- hook the default (ON) state even if the library does not fire callbacks for defaults
+if Library.Flags == nil or Library.Flags.SupplyPanel == nil or Library.Flags.SupplyPanel == true then
+    if supplyPanelGui then supplyPanelGui.Enabled = true end
+    StartLoop("SupplyPanelTick", 0.5, spUpdate)
+    pcall(spUpdate)
+end
+
+spRefreshBtn.MouseButton1Click:Connect(function()
+    pcall(spUpdate)
+end)
+
+spCloseBtn.MouseButton1Click:Connect(function()
+    if supplyPanelGui then supplyPanelGui.Enabled = false end
+    StopLoop("SupplyPanelTick")
+    pcall(function()
+        if supplyPanelToggle and supplyPanelToggle.Set then supplyPanelToggle:Set(false) end
+    end)
+end)
+
+-- destroy the panel when the library UI is destroyed
+task.spawn(function()
+    while not Library._destroyed do task.wait(1) end
+    if spDragConn then pcall(function() spDragConn:Disconnect() end) end
+    if supplyPanelGui then pcall(function() supplyPanelGui:Destroy() end) end
 end)
 
 --// TAB: MISC
@@ -2178,9 +2440,12 @@ if Window._extraCleanups then
     table.insert(Window._extraCleanups, function()
         disconnectSafeRespawn()
         StopLoop("EventPanelTick")
+        StopLoop("SupplyPanelTick")
         StopLoop("KillAllMonsters")
         if epDragConn then pcall(function() epDragConn:Disconnect() end) epDragConn = nil end
         if eventPanelGui then pcall(function() eventPanelGui:Destroy() end) end
+        if spDragConn then pcall(function() spDragConn:Disconnect() end) spDragConn = nil end
+        if supplyPanelGui then pcall(function() supplyPanelGui:Destroy() end) end
         if noclipConn then pcall(function() noclipConn:Disconnect() end) noclipConn = nil end
         if infJumpConn then pcall(function() infJumpConn:Disconnect() end) infJumpConn = nil end
         if flyConn then pcall(function() flyConn:Disconnect() end) flyConn = nil end
