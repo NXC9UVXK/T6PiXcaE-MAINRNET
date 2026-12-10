@@ -1207,26 +1207,7 @@ MiscTab:CreateButton({
 })
 
 --// [V3.6] TELEPORT ZONES - quick teleports to the main map zones
-MiscTab:CreateSection("Teleport Zones")
 
-local TELEPORT_ZONES = {
-    { name = "Ice Zone",    icon = "snowflake", pos = "171, 674, 891",    cf = CFrame.new(171, 674, 891) },
-    { name = "Robot Zone",  icon = "bot",       pos = "225, 982, 1068",   cf = CFrame.new(225, 982, 1068) },
-    { name = "Prison Zone", icon = "lock",      pos = "-394, 1062, 1066", cf = CFrame.new(-394, 1062, 1066) },
-}
-for _, zone in ipairs(TELEPORT_ZONES) do
-    MiscTab:CreateButton({
-        Name = "Teleport: " .. zone.name, Icon = zone.icon,
-        Tooltip = "Instant teleport to " .. zone.name .. " (" .. zone.pos .. ")",
-        Callback = function()
-            if teleport(zone.cf) then
-                notify("Teleported to " .. zone.name, "check-circle")
-            else
-                notify("No character to teleport!", "x-circle")
-            end
-        end,
-    })
-end
 
 MiscTab:CreateSection("Movement (CFrame - Anti-Cheat Safe)")
 
@@ -2385,6 +2366,9 @@ local TPTab = Window:CreateTab("Teleports", "map-pin")
 
 local TELEPORTS = {
     { Name = "Lobby", Pos = Vector3.new(710.11, 1149.99, 738.18) },
+    { name = "Ice Zone", pos = Vector3.new(171, 674, 891) },
+    { name = "Robot Zone", pos = Vector3.new(225, 982, 1068) },
+    { name = "Prison Zone", = pos = Vector3.new(-394, 1062, 1066) }, 
     { Name = "Reapers Room", Pos = Vector3.new(-192.62, 982.00, 279.22) },
     { Name = "Sherrif Room", Pos = Vector3.new(-492.40, 881.10, -278.16) },
     { Name = "Water Room", Pos = Vector3.new(-361.76, 971.10, -219.05) },
