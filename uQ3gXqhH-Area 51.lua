@@ -1,5 +1,7 @@
---[[ Ro-netrium Hub - Survive Area 51 V3.4 ]]
+--[[ Ro-netrium Hub - Survive Area 51 V3.6 ]]
 --[[ Powered by Ro-Netrium Library V5.9.1 ]]
+--[[ V3.6: Safe Respawn = instant teleport to (624, 1149, 750) on death/reset (old tween waypoints removed)
+    + new Teleport Zone buttons in Misc tab: Ice Zone / Robot Zone / Prison Zone ]]
 
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
@@ -302,29 +304,12 @@ LoopToggle(MainTab, "Bypass Anti-Cheat 2 (Legacy)", "shield", "BypassAC2",
         fireTouch(ensureBypassPart())
     end)
 
---// [V3.4] SAFE RESPAWN ROUTE - TweenService smooth route (anti-cheat safe)
---// After death/reset the character checks in smoothly: first tween to
---// (624, 1149, 750), then down to (624, 982, 750). No instant teleports.
-local TweenService = game:GetService("TweenService")
-local RESPAWN_WAYPOINTS = {
-    CFrame.new(624, 1149, 750),
-    CFrame.new(624, 982, 750),
-}
+--// [V3.6] SAFE RESPAWN TELEPORT - instant CFrame teleport on death/reset
+--// Updated: the old multi-waypoint tween route is gone. After death/reset the
+--// character is teleported to ONE location only: CFrame.new(624, 1149, 750).
+local RESPAWN_CFRAME = CFrame.new(624, 1149, 750)
 local safeRespawnConn = nil
 local safeRespawnBusy = false
-
-local function tweenCharacterTo(char, goal, duration)
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return false end
-    local tween = TweenService:Create(
-        hrp,
-        TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
-        { CFrame = goal }
-    )
-    tween:Play()
-    tween.Completed:Wait()
-    return true
-end
 
 local function playSafeRespawnRoute(char)
     if safeRespawnBusy then return end
@@ -333,11 +318,11 @@ local function playSafeRespawnRoute(char)
         local hrp = char:WaitForChild("HumanoidRootPart", 10)
         if hrp then
             task.wait(0.35) -- let the character fully load first (safe check)
-            for _, wp in ipairs(RESPAWN_WAYPOINTS) do
-                if not Library.Flags.SafeRespawn or Library._destroyed then break end
+            if Library.Flags.SafeRespawn and not Library._destroyed then
                 local hum = char:FindFirstChildOfClass("Humanoid")
-                if not hum or hum.Health <= 0 then break end
-                tweenCharacterTo(char, wp, 3)
+                if hum and hum.Health > 0 then
+                    hrp.CFrame = RESPAWN_CFRAME
+                end
             end
         end
         safeRespawnBusy = false
@@ -354,8 +339,8 @@ local function disconnectSafeRespawn()
 end
 
 MainTab:CreateToggle({
-    Name = "Safe Respawn Route (Tween)", Icon = "map-pin", Flag = "SafeRespawn", Default = true,
-    Tooltip = "On respawn (after death/reset): smooth TweenService route to (624, 1149, 750) then (624, 982, 750). Anti-cheat safe - no instant teleports.",
+    Name = "Safe Respawn Teleport", Icon = "map-pin", Flag = "SafeRespawn", Default = true,
+    Tooltip = "On respawn (after death/reset): instantly teleports you to (624, 1149, 750) only. Turn off if you prefer the normal spawn position.",
     Callback = function(v)
         if v then connectSafeRespawn() else disconnectSafeRespawn() end
     end,
@@ -774,16 +759,24 @@ task.spawn(function()
 end)
 
 --// ==========================================================
---// [V3.4] SUPPLY DETECTOR PANEL (same live-workspace method as
+--// [V3.5] SUPPLY DETECTOR PANEL (same live-workspace method as
 --// the event monitor: rows are filled ONLY while a real supply
 --// exists in the workspace, and reset to '-' the moment it is gone)
+--// V3.5: the Status row is now a LIVE SPAWN TIMER instead of the old
+--// static "Spawns every 90s" text - it starts at 0 automatically the
+--// moment a supply spawns, counts up while it exists, and resets back
+--// to 0 when the NEXT supply spawns (new instance = fresh timer).
 --// ==========================================================
 MainTab:CreateSection("Supply Detector")
 
 --// Real supplies are marked by workspace.SupplyCrate.SupplyScript and
 --// workspace.SupplyBall.SupplyScript (workspace.Ground is checked too)
 local SUPPLY_NAMES = { "SupplyCrate", "SupplyBall" }
-local SUPPLY_SPAWN_STATUS = "Spawns every 90s"
+
+--// Live spawn timer state: the first time each supply instance is
+--// detected we stamp it with os.clock(). Destroyed instances are
+--// forgotten, so a re-spawned supply always starts a fresh timer.
+local spFirstSeen = {}  -- [supply Instance] = os.clock() when first detected
 
 local function findSupplyObjects()
     -- returns { SupplyCrate = {obj,...}, SupplyBall = {obj,...} }
@@ -994,17 +987,31 @@ do
     end)
 end
 
---// rows stay '-' until the supply really exists in the workspace
+--// rows stay '-' until the supply really exists in the workspace.
+--// Status = LIVE SPAWN TIMER: starts at 0 the moment the supply is
+--// detected and resets automatically when the NEXT supply spawns
+--// (the newest supply instance wins, so a fresh spawn restarts the
+--// timer from the beginning).
 local function spUpdate()
     local found = findSupplyObjects()
     local hrp = getHRP()
+    local now = os.clock()
     local types, bestDist = {}, nil
+    local timerBase = nil  -- first-seen time of the newest supply
     for _, name in ipairs(SUPPLY_NAMES) do
         local list = found[name]
         if list then
             table.insert(types, name)
-            if hrp then
-                for _, obj in ipairs(list) do
+            for _, obj in ipairs(list) do
+                -- first detection of this instance = the timer starts
+                if spFirstSeen[obj] == nil then
+                    spFirstSeen[obj] = now
+                end
+                local seenAt = spFirstSeen[obj]
+                if timerBase == nil or seenAt > timerBase then
+                    timerBase = seenAt
+                end
+                if hrp then
                     local pos = getSupplyPosition(obj)
                     if pos then
                         local dist = (hrp.Position - pos).Magnitude
@@ -1014,10 +1021,17 @@ local function spUpdate()
             end
         end
     end
+    -- forget destroyed supplies (a destroyed instance never returns,
+    -- so the next spawn is always tracked as a brand-new timer)
+    for obj in pairs(spFirstSeen) do
+        if obj.Parent == nil then
+            spFirstSeen[obj] = nil
+        end
+    end
     if #types > 0 then
         spCurType.Text = table.concat(types, " / ")
         spCurStuds.Text = bestDist and (math.floor(bestDist) .. " m") or "-"
-        spCurStatus.Text = SUPPLY_SPAWN_STATUS
+        spCurStatus.Text = "Spawned " .. epFmt(now - (timerBase or now)) .. " ago"
     else
         spCurType.Text = "-"
         spCurStuds.Text = "-"
@@ -1027,7 +1041,7 @@ end
 
 local supplyPanelToggle = MainTab:CreateToggle({
     Name = "Show Supply Detector Panel", Icon = "package", Flag = "SupplyPanel", Default = true,
-    Tooltip = "Live workspace check for SupplyCrate / SupplyBall (must contain SupplyScript). Type, Studs (distance from you) and Status appear only while the supply exists and reset to '-' when it disappears. Drag it anywhere via the title bar.",
+    Tooltip = "Live workspace check for SupplyCrate / SupplyBall (must contain SupplyScript). Type and Studs (distance from you) appear only while the supply exists. Status is a live spawn timer: it starts at 0 the moment a supply spawns and automatically resets to 0 when the next supply spawns. Drag it anywhere via the title bar.",
     Callback = function(v)
         if supplyPanelGui then supplyPanelGui.Enabled = v end
         if v then StartLoop("SupplyPanelTick", 0.5, spUpdate) else StopLoop("SupplyPanelTick") end
@@ -1191,6 +1205,28 @@ MiscTab:CreateButton({
         notify("Instant E → " .. instantE() .. " prompts", "check-circle")
     end,
 })
+
+--// [V3.6] TELEPORT ZONES - quick teleports to the main map zones
+MiscTab:CreateSection("Teleport Zones")
+
+local TELEPORT_ZONES = {
+    { name = "Ice Zone",    icon = "snowflake", pos = "171, 674, 891",    cf = CFrame.new(171, 674, 891) },
+    { name = "Robot Zone",  icon = "bot",       pos = "225, 982, 1068",   cf = CFrame.new(225, 982, 1068) },
+    { name = "Prison Zone", icon = "lock",      pos = "-394, 1062, 1066", cf = CFrame.new(-394, 1062, 1066) },
+}
+for _, zone in ipairs(TELEPORT_ZONES) do
+    MiscTab:CreateButton({
+        Name = "Teleport: " .. zone.name, Icon = zone.icon,
+        Tooltip = "Instant teleport to " .. zone.name .. " (" .. zone.pos .. ")",
+        Callback = function()
+            if teleport(zone.cf) then
+                notify("Teleported to " .. zone.name, "check-circle")
+            else
+                notify("No character to teleport!", "x-circle")
+            end
+        end,
+    })
+end
 
 MiscTab:CreateSection("Movement (CFrame - Anti-Cheat Safe)")
 
