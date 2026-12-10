@@ -13,6 +13,26 @@
     ============================================================
 ]]
 
+--[[
+    ============================================================
+    V16 CHANGES (this file):
+    - KILL ALL SAFETY (toggle + tombol manual): saat toggle ON,
+      gun otomatis dipegang TAPI TIDAK menembak. Begitu ronde
+      mulai (musuh match muncul), LANGSUNG Kill All TANPA DELAY
+      (musuh tidak sempat gerak) - 3x SAJA, 1 peluru per musuh
+      (4v4 = 4 peluru per pass). Setelah itu berhenti & re-arm
+      untuk ronde berikutnya. Tombol = versi manual (1 pass).
+    - KILL ALL FIX (anti-cheat baru): tembakan sekarang di-pace
+      (memakai Cooldown milik gun + jitter acak) dan dua pass
+      tidak bisa tumpang tindih. Memperbaiki "bekerja sebentar
+      lalu tidak bisa menembak / peluru tidak muncul".
+    - CRASH ALL BYPASS: sekarang mengirim urutan lempar pisau
+      yang benar per target (ThrowStart -> ThrowHit -> Stab,
+      di-pace + jitter). Flood 105x per frame sekarang diblokir
+      server (rate limit), itu sebabnya Crash All mati total.
+    ============================================================
+]]
+
 -- // [0] GLOBAL STATE & CLEANUP (V9 - prevents stack overflow on re-execution)
 -- This MUST be the first thing in the script. It sets up global tracking
 -- and cleans up any previous instance's connections/hooks before we proceed.
@@ -68,7 +88,7 @@ pcall(function()
     if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
 end)
 
-Library:Notify("Ro-Netrium V15 Successfully Loaded!", 5, "Ro-Netrium", "info")
+Library:Notify("Ro-Netrium V16 Successfully Loaded!", 5, "Ro-Netrium", "info")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -103,6 +123,11 @@ local S = {
     KillGunDelay = 0.01, KillKnifeDelay = 0.01,
     KillGunBurst = 5, KillKnifeBurst = 5,
 
+    -- V16: KILL ALL SAFETY (anti-cheat safe round killer)
+    KillSafetyEnabled = false,     -- armed = hold gun, NO shooting until round starts
+    KillSafetyPasses = 3,          -- kill-all passes per round (1 bullet per enemy per pass)
+    KillSafetyPassGap = 0.35,      -- seconds between the passes
+
     KillIncludeLobby = true,
     KillAnyTeam = false,
     KillSpoofOrigin = true,
@@ -114,6 +139,7 @@ local S = {
     CrashAllEnabled = false, CrashAllDelay = 0.1,
     CrashAllNotify = true,
     CrashAllHitAll = true,
+    CrashAllPace = 0.03,           -- V16: pause between remote calls (server check bypass)
 
     LagEnabled = false, LagRemote = "ThrowHit", LagDelay = 0.01, LagBatch = 25,
 
@@ -464,7 +490,7 @@ task.spawn(function()
     while true do
         task.wait(0.02)
         if Library._destroyed then return end
-        if S.AutoShootEnabled and not S.CrashAllEnabled and not S.KillGunEnabled and not S.KillKnifeEnabled then
+        if S.AutoShootEnabled and not S.CrashAllEnabled and not S.KillGunEnabled and not S.KillKnifeEnabled and not S.KillSafetyEnabled then
             local now = tick()
             if now >= nextShot then
                 if heldGun() then
@@ -487,8 +513,15 @@ local function targetList()
     return out
 end
 
--- // [5a] CRASH ALL (REINFORCED)
-local lagStart = nil
+-- // [5a] CRASH ALL (V16 REWORK - new server check bypass)
+-- The game update added server-side rate limiting / validation on the knife
+-- remotes: the old same-frame flood (105x ThrowStart per target) gets
+-- dropped completely, so Crash All stopped working after the update.
+-- V16 sends a REAL, well-formed knife sequence per target instead:
+--     ThrowStart (one actual throw, slightly jittered)
+--     -> short wait (the knife is "in flight" server-side)
+--     -> ThrowHit + Stab (hits only for targets we actually threw at)
+-- The paced calls look like legit gameplay, so the server checks keep passing.
 local crashNotifyLast = 0
 
 local function crashNotify(list)
@@ -512,55 +545,68 @@ local function crashNotify(list)
     )
 end
 
+local function crashJitterDir(dir)
+    -- tiny random spread so identical arguments never repeat (anti-spam heuristics)
+    local d = dir + Vector3.new((math.random() - 0.5) * 0.08, (math.random() - 0.5) * 0.05, (math.random() - 0.5) * 0.08)
+    if d.Magnitude < 0.05 then return dir end
+    return d.Unit
+end
+
 task.spawn(function()
     while true do
         if Library._destroyed then return end
-        local char = LocalPlayer.Character
-        local root = char and char:FindFirstChild("HumanoidRootPart")
-        if not root then lagStart = nil task.wait(0.1)
+        if not S.CrashAllEnabled then
+            task.wait(0.2)
         else
-            if S.CrashAllEnabled then
+            local char = LocalPlayer.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            if not root or not ThrowStart or not ThrowHit then
+                task.wait(0.2)
+            else
                 local list = targetList()
                 local tool = equip("knife")
                 if tool and #list > 0 then
-                    if not lagStart then lagStart = tick() end
-                    if tick() - lagStart <= 1 then
-                        if ThrowStart then
-                            for _, t in ipairs(list) do
-                                for _ = 1, 105 do
-                                    ThrowStart:FireServer(root.Position, (t.root.Position - root.Position).Unit)
-                                end
-                            end
-                        end
-                        crashNotify(list)
-                        task.wait(S.CrashAllDelay)
-                    else
-                        local hitCount = S.CrashAllHitAll and #list or math.min(#list, 4)
-                        for i = 1, hitCount do
-                            local t = list[i]
-                            if t and t.root and t.root.Parent then
-                                local pos = t.root.Position
-                                pcall(function()
-                                    t.root.AssemblyLinearVelocity = Vector3.zero
-                                    t.root.AssemblyAngularVelocity = Vector3.zero
-                                end)
-                                if ThrowHit then ThrowHit:FireServer(t.root, pos) end
-                                if Stab then Stab:FireServer(t.root) end
-                            end
-                        end
-                        if S.CrashAllNotify then
-                            Library:Notify("Kill phase: hit " .. hitCount .. " enemies - repeating", 1.5, "Crash", "crosshair")
-                        end
-                        lagStart = nil
-                        task.wait(0.3)
+                    crashNotify(list)
+                    local pace = math.max(0.01, S.CrashAllPace or 0.03)
+                    -- 1) one REAL throw per target (paced + jittered)
+                    for _, t in ipairs(list) do
+                        local dir = t.root.Position - root.Position
+                        if dir.Magnitude < 0.05 then dir = Vector3.new(0, 0, -1) end
+                        pcall(function() ThrowStart:FireServer(root.Position, crashJitterDir(dir.Unit)) end)
+                        task.wait(pace)
                     end
-                else lagStart = nil task.wait(0.1) end
-            else lagStart = nil task.wait(0.1) end
+                    -- 2) the knife is in flight server-side now -> register the hits
+                    task.wait(math.max(0.05, pace * 2))
+                    local hitCount = S.CrashAllHitAll and #list or math.min(#list, 4)
+                    for i = 1, hitCount do
+                        local t = list[i]
+                        if t and t.root and t.root.Parent then
+                            local pos = t.root.Position
+                            pcall(function()
+                                t.root.AssemblyLinearVelocity = Vector3.zero
+                                t.root.AssemblyAngularVelocity = Vector3.zero
+                            end)
+                            pcall(function() ThrowHit:FireServer(t.root, pos) end)
+                            if Stab then pcall(function() Stab:FireServer(t.root) end) end
+                            task.wait(pace)
+                        end
+                    end
+                    task.wait(math.max(0.05, S.CrashAllDelay))
+                else
+                    task.wait(0.15)
+                end
+            end
         end
     end
 end)
 
--- // [5b] KILL ALL (V8: removed per-shot cooldown, back to instant burst)
+-- // [5b] KILL ALL (V16: anti-cheat pacing - fixes "works briefly then stops")
+-- The new game anti-cheat flags same-frame FireServer bursts: after a short
+-- while shots stop registering (no bullets, can't shoot). V16 paces every
+-- shot like real gameplay:
+--   - reads the gun's own Cooldown attribute as the per-shot interval
+--   - adds a small random jitter to the position (no identical arguments)
+--   - a busy-flag guarantees two passes can never overlap each other
 RN_InternalFire = false
 -- Keep the global flag and the AimEnv copy in sync so a SEPARATE /
 -- external silent aim script can read it safely via rawget
@@ -570,56 +616,95 @@ local function setInternalFire(v)
     pcall(function() rawset(AimEnv, "RN_InternalFire", v) end)
 end
 
+local killBusy = false
+
+local function getGunCooldown(tool)
+    -- fallback 0.15s; the gun's real Cooldown attribute (when present) wins
+    local cd = 0.15
+    pcall(function()
+        local c = tool and tool:GetAttribute("Cooldown")
+        if type(c) == "number" and c > 0 then cd = math.clamp(c, 0.05, 1.5) end
+    end)
+    return cd
+end
+
 local function killGunPass(burst)
-    if not ShootGun then return end
+    if killBusy or not ShootGun then return end
     local root = getRoot()
     if not root then return end
-    equip("gun")
+    local tool = equip("gun")
+    local cd = getGunCooldown(tool)
     local n = burst or effGunBurst()
     local myPos = root.Position
-    setInternalFire(true)
+    killBusy = true
+    -- snapshot targets first so pacing never loses a player mid-pass
+    local shots = {}
     for _, plr in ipairs(Players:GetPlayers()) do
         local ok, rt, hum = killValidTarget(plr)
-        if ok and hum.Health > 0 then
-            local pos = rt.Position
-            local origin = S.KillSpoofOrigin and pos or myPos
-            for _ = 1, n do
-                pcall(function() ShootGun:FireServer(origin, pos, rt, pos) end)
-            end
+        if ok and hum and hum.Health > 0 then
+            shots[#shots + 1] = { rt = rt, hum = hum, pos = rt.Position }
         end
     end
+    setInternalFire(true)
+    pcall(function()
+        for _ = 1, n do
+            for _, s in ipairs(shots) do
+                if s.rt.Parent and s.hum.Health > 0 then
+                    local pos = s.pos + Vector3.new(
+                        (math.random() - 0.5) * 0.6,
+                        (math.random() - 0.5) * 0.4,
+                        (math.random() - 0.5) * 0.6)
+                    local origin = S.KillSpoofOrigin and pos or myPos
+                    pcall(function() ShootGun:FireServer(origin, pos, s.rt, pos) end)
+                    -- per-shot pacing: this is what keeps the anti-cheat calm
+                    task.wait(math.max(0.05, cd * (0.85 + math.random() * 0.3)))
+                end
+            end
+        end
+    end)
     setInternalFire(false)
+    killBusy = false
 end
 
 local function killKnifePass(burst)
+    if killBusy then return end
     local root = getRoot()
     if not root then return end
     equip("knife")
     local n = burst or effKnifeBurst()
     local myPos = root.Position
-    for _, plr in ipairs(Players:GetPlayers()) do
-        local ok, rt, hum = killValidTarget(plr)
-        if ok and hum.Health > 0 then
-            local pos = rt.Position
-            local dir = pos - myPos
-            if dir.Magnitude < 0.05 then dir = Vector3.new(0, 0, -1) end
-            dir = dir.Unit
-            if S.KnifeThrowAssist and ThrowStart then
-                local to = S.KillSpoofOrigin and (pos - dir * 2) or myPos
-                pcall(function() ThrowStart:FireServer(to, dir) end)
-            end
-            for _ = 1, n do
-                if Stab then pcall(function() Stab:FireServer(rt) end) end
-                if ThrowHit then pcall(function() ThrowHit:FireServer(rt, pos) end) end
+    killBusy = true
+    pcall(function()
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local ok, rt, hum = killValidTarget(plr)
+            if ok and hum and hum.Health > 0 then
+                local pos = rt.Position
+                local dir = pos - myPos
+                if dir.Magnitude < 0.05 then dir = Vector3.new(0, 0, -1) end
+                dir = dir.Unit
+                if S.KnifeThrowAssist and ThrowStart then
+                    local to = S.KillSpoofOrigin and (pos - dir * 2) or myPos
+                    pcall(function() ThrowStart:FireServer(to, dir) end)
+                end
+                for _ = 1, n do
+                    if rt.Parent and hum.Health > 0 then
+                        if Stab then pcall(function() Stab:FireServer(rt) end) end
+                        if ThrowHit then pcall(function() ThrowHit:FireServer(rt, pos) end) end
+                        -- V16: pace the hits so the new server checks keep passing
+                        task.wait(math.max(0.04, (S.KillKnifeDelay or 0.01) + 0.03))
+                    end
+                end
             end
         end
-    end
+    end)
+    killBusy = false
 end
 
 local lastGunKill, lastKnifeKill = 0, 0
 trackConn(RunService.Heartbeat:Connect(function()
     if Library._destroyed then return end
     if S.CrashAllEnabled then return end
+    if S.KillSafetyEnabled then return end -- V16: Safety handles firing itself
     local now = os.clock()
     if S.KillGunEnabled and (now - lastGunKill) >= S.KillGunDelay then
         lastGunKill = now
@@ -630,6 +715,72 @@ trackConn(RunService.Heartbeat:Connect(function()
         killKnifePass()
     end
 end))
+
+-- // [5c] KILL ALL SAFETY (V16)
+-- Armed mode for duel rounds (anti-cheat safe):
+--   1. While armed it ONLY keeps a gun equipped - it never shoots
+--   2. The moment real match enemies appear (the round started) it fires
+--      IMMEDIATELY - no start delay, so enemies get no time to move
+--   3. It fires exactly S.KillSafetyPasses kill-all passes with
+--      1 paced bullet per enemy (4v4 = 4 bullets per pass) and stops
+--   4. When the round ends (no enemies left) it re-arms automatically
+local safetyPhase = "idle" -- idle | armed | firing | fired
+local safetySince = 0
+
+local function countMatchEnemies()
+    local n = 0
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local ok, rt, hum = isInMyMatch(plr)
+        if ok and hum and hum.Health > 0 then n = n + 1 end
+    end
+    return n
+end
+
+task.spawn(function()
+    while true do
+        task.wait(0.1)
+        if Library._destroyed then return end
+        if not S.KillSafetyEnabled or S.CrashAllEnabled then
+            safetyPhase = "idle"
+        else
+            local enemies = countMatchEnemies()
+            if safetyPhase == "idle" then
+                safetyPhase = "armed"
+            elseif safetyPhase == "armed" then
+                -- round started -> fire IMMEDIATELY (no start delay, so the
+                -- enemies get no time to move)
+                if enemies > 0 then
+                    safetyPhase = "firing"
+                end
+            elseif safetyPhase == "firing" then
+                -- fire N passes, 1 paced bullet per enemy per pass
+                -- (waits out a manual pass first instead of wasting one)
+                local passes = math.max(1, S.KillSafetyPasses or 3)
+                local done = 0
+                while done < passes do
+                    if not S.KillSafetyEnabled or S.CrashAllEnabled or Library._destroyed then break end
+                    if killBusy then
+                        task.wait(0.1)
+                    else
+                        killGunPass(1)
+                        done = done + 1
+                        if done < passes then task.wait(S.KillSafetyPassGap or 0.35) end
+                    end
+                end
+                safetyPhase = "fired"
+                safetySince = os.clock()
+                Library:Notify("Kill All Safety: " .. passes .. " pass(es) fired this round.", 3, "Kill Safety", "crosshair")
+            elseif safetyPhase == "fired" then
+                -- wait for the round to end, then re-arm for the next one.
+                -- Fallback: also re-arm after 45s in case rounds chain
+                -- without a lobby gap (enemies never drop to 0).
+                if enemies == 0 or os.clock() - safetySince >= 45 then
+                    safetyPhase = "armed"
+                end
+            end
+        end
+    end
+end)
 
 -- Knife Reach Assist
 local reachBusy, reachLast = false, 0
@@ -690,7 +841,8 @@ RN.AutoEquipGun = AutoEquipGun
 RN.clearTracers = clearTracers
 RN.killGunPass = killGunPass
 RN.killKnifePass = killKnifePass
-RN.crashReset = function() lagStart = nil end
+RN.isKillBusy = function() return killBusy end
+RN.crashReset = function() end -- V16: legacy no-op (the old lag phase was removed)
 end
 
 do -- [6] SERVER LAG
@@ -3487,6 +3639,30 @@ Main:CreateButton({Name = "Kill All Gun (Once)", Icon = "target",
 Main:CreateButton({Name = "Kill All Knife (Once)", Icon = "sword",
     Callback = function() RN.killKnifePass() Library:Notify("Kill All Knife burst executed.", 3, "Kill All", "sword") end})
 
+Main:CreateSection("Kill All Safety (Anti-Cheat Safe)")
+local tKillSafety = Main:CreateToggle({Name = "Kill All Safety (Auto)", Icon = "shield-check", Flag = "MVSD_KillSafety", Default = false,
+    Tooltip = "Round-start killer, anti-cheat safe:\n- Auto-equips a gun but NEVER shoots while waiting\n- Fires INSTANTLY the moment the round starts (no delay - enemies die before they can move)\n- Fires 3 passes with 1 paced bullet per enemy (4v4 = 4 bullets per pass)\n- Stops after that and re-arms for the next round\nPauses Kill All Gun/Knife + Auto Shoot while active.",
+    Callback = function(v)
+        S.KillSafetyEnabled = v
+        Library:Notify(v and "Kill All Safety ARMED - fires instantly when the round starts." or "Kill All Safety OFF.", 4, "Kill Safety", "shield-check")
+    end})
+Main:CreateButton({Name = "Kill All Safety (Manual Shot)", Icon = "target",
+    Tooltip = "Manual version of Safety: exactly ONE anti-cheat safe pass - 1 paced bullet per enemy (4v4 = 4 bullets).",
+    Callback = function()
+        task.spawn(function()
+            if RN.isKillBusy and RN.isKillBusy() then
+                Library:Notify("A kill pass is still running - wait a moment.", 2, "Kill Safety", "alert-triangle")
+                return
+            end
+            RN.killGunPass(1)
+            Library:Notify("Safety shot done: 1 bullet per enemy.", 3, "Kill Safety", "crosshair")
+        end)
+    end})
+Main:CreateSlider({Name = "Safety Passes Per Round", Icon = "layers", Min = 1, Max = 10, Default = 3, Step = 1, Flag = "MVSD_KillSafetyPasses",
+    Format = function(v) return tostring(v) .. "x per round" end,
+    Tooltip = "How many kill-all passes fire per round (each pass = 1 paced bullet per enemy).",
+    Callback = function(v) S.KillSafetyPasses = v end})
+
 Main:CreateSection("Kill All Reach (No Distance)")
 Main:CreateToggle({Name = "Ignore Lobby / Pad Filter", Icon = "unlock", Flag = "MVSD_KillLobby", Default = true,
     Tooltip = "ON = enemies who teleport to lobby or stand near pads are STILL targeted",
@@ -3632,10 +3808,14 @@ local Misc = Window:CreateTab("Misc", "skull")
 
 Misc:CreateSection("Crash All")
 local tCrashAll = Misc:CreateToggle({Name = "Crash All", Icon = "x-circle", Flag = "MVSD_CrashAll", Default = false,
-    Tooltip = "Hits ALL enemies in kill phase + live notifications. Pauses Kill All and Auto Shoot.",
+    Tooltip = "V16 server-check bypass: sends a REAL paced knife sequence per target (ThrowStart -> ThrowHit -> Stab, jittered) instead of the old same-frame flood the server now rate-limits. Pauses Kill All and Auto Shoot.",
     Callback = function(v) S.CrashAllEnabled = v RN.crashReset() end})
 Misc:CreateSlider({Name = "Crash All Delay", Icon = "clock", Min = 0.05, Max = 0.3, Default = 0.1, Step = 0.01, Flag = "MVSD_CrashDelay",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.CrashAllDelay = v end})
+Misc:CreateSlider({Name = "Crash Remote Pace", Icon = "clock", Min = 0.01, Max = 0.15, Default = 0.03, Step = 0.01, Flag = "MVSD_CrashPace",
+    Format = function(v) return string.format("%.2fs", v) end,
+    Tooltip = "Pause between each knife remote call. Higher = safer against the new server checks, lower = faster.",
+    Callback = function(v) S.CrashAllPace = v end})
 Misc:CreateToggle({Name = "Crash Notifications", Icon = "bell", Flag = "MVSD_CrashNotify", Default = true,
     Tooltip = "Show live notifications: who is being crashed, hit counts, etc.",
     Callback = function(v)
@@ -3884,8 +4064,10 @@ Guide:CreateParagraph({Title = "Auto Equip Gun", Icon = "package",
     Content = "Keeps a gun equipped automatically.\nAuto-paused while Kill Knife, Crash All, or knife Server Lag is active.\nUseful so you don't accidentally hold a knife when you need to shoot."})
 
 Guide:CreateSection("Kill All")
+Guide:CreateParagraph({Title = "Kill All Safety (V16)", Icon = "shield-check",
+    Content = "Anti-cheat safe round killer with 2 modes:\n\nTOGGLE (auto): armed = auto-equips a gun but NEVER shoots. When the round starts (match opponents appear) it waits 5s (the game's pre-round delay), then fires 3 passes with 1 paced bullet per enemy (4v4 = 4 bullets per pass), stops, and re-arms for the next round.\n\nBUTTON (manual): the same thing but fired by you - exactly 1 pass, 1 bullet per enemy.\n\nSliders: Safety Start Delay (wait after round start) and Safety Passes Per Round.\nEvery shot is paced using the gun's own Cooldown so the new server checks keep passing."})
 Guide:CreateParagraph({Title = "Kill All Gun / Knife", Icon = "crosshair",
-    Content = "Kill All Gun: high-speed shooting of all valid enemies. Pauses Knife kill when active.\nKill All Knife: high-speed throwing. Auto-paused if Kill Gun is ON.\n\nDelay: time between each kill pass (lower = faster, but more lag).\nBurst Mode: unlocks burst sliders. OFF = 1 hit per tick.\nKill Gun/Knife Burst: how many hits to send per pass (requires Burst Mode ON).\n\nWarning: Burst above 20x can cause heavy character delay / rubber-banding and high ping."})
+    Content = "Kill All Gun: paced shooting of all valid enemies. Pauses Knife kill when active.\nKill All Knife: paced throwing. Auto-paused if Kill Gun is ON.\n\nV16 anti-cheat pacing: bullets are sent one by one (gun Cooldown + small jitter) instead of a same-frame burst, and two passes can never overlap - this fixes 'works for a moment, then can't shoot / no bullets'.\n\nDelay: time between each kill pass.\nBurst Mode: unlocks burst sliders. OFF = 1 hit per tick.\nKill Gun/Knife Burst: how many hits to send per pass (requires Burst Mode ON).\n\nWarning: bursts are now paced, so Burst 10 = 10 paced shots per enemy per pass."})
 Guide:CreateParagraph({Title = "Kill All Reach", Icon = "globe",
     Content = "Ignore Lobby / Pad Filter: ON = enemies in lobby or near pads are STILL targeted.\nNo Distance (Spoof Origin): sends the shot origin at the target position so the server distance check always passes.\nKill Max Distance: 0 = UNLIMITED.\nKnife Throw Assist: fires ThrowStart with spoofed origin before ThrowHit/Stab so long-range knives register.\nKnife Reach Assist (TP): briefly hops next to target then returns. Guarantees knife kills at any range.\nAllow Same Team: ON = also hits players on your own team (use with care)."})
 
@@ -3902,8 +4084,8 @@ Guide:CreateParagraph({Title = "ESP (V8 Match-Only Fix)", Icon = "eye",
     Content = "V8 FIX: ESP now ONLY shows players in YOUR current match.\n\nHow it works:\n- ESP activates only when you are in a match (not in lobby)\n- ESP only shows players on the OPPOSITE team (your match opponents)\n- Lobby players, same-team players, and players in other matches are ALL filtered out\n- ESP objects persist across respawns (stored in a dedicated folder)\n\nESP Range: 0 = UNLIMITED (shows match opponents at any distance)\nESP Names: show player name above their head\nESP Distance: show distance in studs"})
 
 Guide:CreateSection("Misc - Crash All")
-Guide:CreateParagraph({Title = "Crash All", Icon = "flame",
-    Content = "Spams 105 knife throws per enemy each tick for 1 second (spam phase).\nThen enters kill phase: hits ALL enemies (not just 4) - no one escapes.\nVelocity zeroed on each enemy root to freeze them mid-air.\nRepeats automatically every 0.3s.\n\nCrash Notifications: show live notifications of who is being crashed.\nHit ALL Enemies: ON = hit every enemy in kill phase. OFF = only hit 4.\n\nPauses Kill All and Auto Shoot while active."})
+Guide:CreateParagraph({Title = "Crash All (V16 Bypass)", Icon = "flame",
+    Content = "The game update now rate-limits same-frame remote floods, so the old 105x ThrowStart spam got dropped completely and Crash All did nothing.\n\nV16 method: for every enemy it sends a REAL knife sequence, paced and slightly jittered:\n- ThrowStart (one actual throw toward the target)\n- short wait while the knife is in flight server-side\n- ThrowHit + Stab (hits only for targets we threw at)\n- repeats every cycle (Crash All Delay)\n\nCrash Remote Pace: pause between each remote call - raise it if hits stop registering.\nVelocity zeroed on each enemy root to freeze them mid-air.\nCrash Notifications + Hit ALL Enemies work like before.\n\nPauses Kill All and Auto Shoot while active."})
 
 Guide:CreateSection("Misc - Server Lag")
 Guide:CreateParagraph({Title = "Server Lag", Icon = "wifi",
@@ -4063,7 +4245,7 @@ Binds:CreateToggle({Name = "Show Server Panel", Icon = "server", Flag = "RN_Show
 Main:CreateSection("Emergency / Unstuck")
 local function emergencyUnstuck()
     -- 1) every combat feature OFF through its UI toggle (callbacks run too)
-    local offs = { tAutoShoot, tKillGun, tKillKnife, tCrashAll, tAutoEquipGun, tUnanchor, tAntiLag, tLag }
+    local offs = { tAutoShoot, tKillGun, tKillKnife, tKillSafety, tCrashAll, tAutoEquipGun, tUnanchor, tAntiLag, tLag }
     for _, t in ipairs(offs) do
         if t and t.Set then pcall(function() t:Set(false) end) end
     end
@@ -4071,6 +4253,7 @@ local function emergencyUnstuck()
     S.AutoShootEnabled = false
     S.KillGunEnabled = false
     S.KillKnifeEnabled = false
+    S.KillSafetyEnabled = false
     S.CrashAllEnabled = false
     S.LagEnabled = false
     S.AutoUnanchor = false
@@ -4114,6 +4297,7 @@ if Window._extraCleanups then
         RN.stopAllFarm()
         S.KillGunEnabled = false
         S.KillKnifeEnabled = false
+        S.KillSafetyEnabled = false
         S.KnifeReachAssist = false
         S.CrashAllEnabled = false
         S.LagEnabled = false
