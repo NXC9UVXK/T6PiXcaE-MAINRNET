@@ -1,7 +1,8 @@
---[[ Ro-netrium Hub - Survive Area 51 V3.6 ]]
+--[[ Ro-netrium Hub - Survive Area 51 V3.7 ]]
 --[[ Powered by Ro-Netrium Library V5.9.1 ]]
---[[ V3.6: Safe Respawn = instant teleport to (624, 1149, 750) on death/reset (old tween waypoints removed)
-    + new Teleport Zone buttons in Misc tab: Ice Zone / Robot Zone / Prison Zone ]]
+--[[ V3.7: Supply Detector = PERSISTENT spawn cycle timer - Status/Time keeps running
+    after someone takes the supply (never goes back to '-') and only resets to 0
+    when the NEXT supply spawns + new "Next in:" countdown row (spawn cycle = 120s) ]]
 
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
@@ -37,7 +38,7 @@ local Window = Library:CreateWindow({
     Subtitle = "By Zaycapcay & Zeutron Team | " .. execName,
     Tags = {
         { Text = "Area 51", Icon = "gamepad-2", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.new(0, 0, 0) },
-        { Text = "RNET-A13", Icon = "sparkles", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
+        { Text = "RNET-A15", Icon = "sparkles", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
         { Text = "NEW PATCH", Icon = "sparkles", Color = Color3.fromRGB(7, 255, 0), TextColor = Color3.new(0, 0, 0) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
@@ -759,13 +760,13 @@ task.spawn(function()
 end)
 
 --// ==========================================================
---// [V3.5] SUPPLY DETECTOR PANEL (same live-workspace method as
---// the event monitor: rows are filled ONLY while a real supply
---// exists in the workspace, and reset to '-' the moment it is gone)
---// V3.5: the Status row is now a LIVE SPAWN TIMER instead of the old
---// static "Spawns every 90s" text - it starts at 0 automatically the
---// moment a supply spawns, counts up while it exists, and resets back
---// to 0 when the NEXT supply spawns (new instance = fresh timer).
+--// [V3.7] SUPPLY DETECTOR PANEL (live-workspace method, PERSISTENT CYCLE TIMER)
+--// Status/Time now KEEPS RUNNING after the supply is picked up by
+--// someone else: it starts at 0 the moment a supply spawns, keeps
+--// counting while the supply exists AND after it is taken, and only
+--// resets to 0 when the NEXT supply spawns. A new "Next in:" row
+--// counts down to the next spawn using the game's documented spawn
+--// interval (120s / 2 minutes).
 --// ==========================================================
 MainTab:CreateSection("Supply Detector")
 
@@ -773,10 +774,17 @@ MainTab:CreateSection("Supply Detector")
 --// workspace.SupplyBall.SupplyScript (workspace.Ground is checked too)
 local SUPPLY_NAMES = { "SupplyCrate", "SupplyBall" }
 
+--// Game description: supplies spawn every 120s (2 minutes). The
+--// "Next in:" countdown below is measured from the last spawn.
+local SUPPLY_SPAWN_INTERVAL = 180
+
 --// Live spawn timer state: the first time each supply instance is
---// detected we stamp it with os.clock(). Destroyed instances are
---// forgotten, so a re-spawned supply always starts a fresh timer.
-local spFirstSeen = {}  -- [supply Instance] = os.clock() when first detected
+--// detected we stamp it with os.clock() - a never-seen instance is a
+--// NEW spawn and resets the cycle timer to 0. Taken/destroyed instances
+--// are forgotten, but the timer itself (spLastSpawnAt) is KEPT, so the
+--// Status/Time keeps running after someone takes the supply.
+local spFirstSeen = {}     -- [supply Instance] = os.clock() when first detected
+local spLastSpawnAt = nil  -- os.clock() of the newest supply spawn (survives pickup)
 
 local function findSupplyObjects()
     -- returns { SupplyCrate = {obj,...}, SupplyBall = {obj,...} }
@@ -828,7 +836,7 @@ end
 
 --// panel GUI (drag it anywhere via the title bar)
 local supplyPanelGui = nil
-local spCurType, spCurStuds, spCurStatus
+local spCurType, spCurStuds, spCurStatus, spNextIn
 local spCloseBtn, spRefreshBtn, spDragConn
 
 do
@@ -846,7 +854,7 @@ do
 
     local panel = Instance.new("Frame")
     panel.Name = "Panel"
-    panel.Size = UDim2.new(0, 270, 0, 150)
+    panel.Size = UDim2.new(0, 270, 0, 166)
     panel.Position = UDim2.new(1, -285, 0.5, 138)
     panel.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
     panel.BorderSizePixel = 0
@@ -941,10 +949,11 @@ do
     spCurType = spRow(56, "Type:")
     spCurStuds = spRow(72, "Studs:")
     spCurStatus = spRow(88, "Status:")
+    spNextIn = spRow(104, "Next in:")
 
     spRefreshBtn = Instance.new("TextButton")
     spRefreshBtn.Size = UDim2.new(1, -20, 0, 26)
-    spRefreshBtn.Position = UDim2.new(0, 10, 0, 110)
+    spRefreshBtn.Position = UDim2.new(0, 10, 0, 126)
     spRefreshBtn.BackgroundColor3 = Color3.fromRGB(46, 230, 110)
     spRefreshBtn.Text = "REFRESH PANEL"
     spRefreshBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
@@ -987,29 +996,26 @@ do
     end)
 end
 
---// rows stay '-' until the supply really exists in the workspace.
---// Status = LIVE SPAWN TIMER: starts at 0 the moment the supply is
---// detected and resets automatically when the NEXT supply spawns
---// (the newest supply instance wins, so a fresh spawn restarts the
---// timer from the beginning).
+--// Status/Time = PERSISTENT CYCLE TIMER (V3.7):
+--//   - starts at 0 the moment a supply spawns (never-seen instance detected)
+--//   - KEEPS counting even when the supply is taken by someone else
+--//   - resets to 0 only when the NEXT supply spawns
+--//   - "Next in:" counts down the 120s spawn interval from the last spawn
 local function spUpdate()
     local found = findSupplyObjects()
     local hrp = getHRP()
     local now = os.clock()
     local types, bestDist = {}, nil
-    local timerBase = nil  -- first-seen time of the newest supply
+    local newSpawn = false
     for _, name in ipairs(SUPPLY_NAMES) do
         local list = found[name]
         if list then
             table.insert(types, name)
             for _, obj in ipairs(list) do
-                -- first detection of this instance = the timer starts
+                -- never-seen instance = a fresh spawn -> restart the timer
                 if spFirstSeen[obj] == nil then
                     spFirstSeen[obj] = now
-                end
-                local seenAt = spFirstSeen[obj]
-                if timerBase == nil or seenAt > timerBase then
-                    timerBase = seenAt
+                    newSpawn = true
                 end
                 if hrp then
                     local pos = getSupplyPosition(obj)
@@ -1021,27 +1027,40 @@ local function spUpdate()
             end
         end
     end
-    -- forget destroyed supplies (a destroyed instance never returns,
-    -- so the next spawn is always tracked as a brand-new timer)
+    if newSpawn then
+        spLastSpawnAt = now  -- the cycle timer restarts from 0
+    end
+    -- forget taken/destroyed supplies - the TIMER itself keeps running
     for obj in pairs(spFirstSeen) do
         if obj.Parent == nil then
             spFirstSeen[obj] = nil
         end
     end
+    -- Type / Studs describe the supply that is physically on the map now
     if #types > 0 then
         spCurType.Text = table.concat(types, " / ")
         spCurStuds.Text = bestDist and (math.floor(bestDist) .. " m") or "-"
-        spCurStatus.Text = "Spawned " .. epFmt(now - (timerBase or now)) .. " ago"
     else
         spCurType.Text = "-"
         spCurStuds.Text = "-"
+    end
+    -- Status/Time never goes back to '-' once a spawn was seen: it keeps
+    -- counting until the next supply resets it to 0. "Next in:" shows the
+    -- time left until the expected next spawn (game cycle = 120s).
+    if spLastSpawnAt then
+        local elapsed = now - spLastSpawnAt
+        spCurStatus.Text = "Spawned " .. epFmt(elapsed) .. " ago"
+        local remaining = SUPPLY_SPAWN_INTERVAL - elapsed
+        spNextIn.Text = remaining > 0 and epFmt(remaining) or "Due now!"
+    else
         spCurStatus.Text = "-"
+        spNextIn.Text = "-"
     end
 end
 
 local supplyPanelToggle = MainTab:CreateToggle({
     Name = "Show Supply Detector Panel", Icon = "package", Flag = "SupplyPanel", Default = true,
-    Tooltip = "Live workspace check for SupplyCrate / SupplyBall (must contain SupplyScript). Type and Studs (distance from you) appear only while the supply exists. Status is a live spawn timer: it starts at 0 the moment a supply spawns and automatically resets to 0 when the next supply spawns. Drag it anywhere via the title bar.",
+    Tooltip = "Live workspace check for SupplyCrate / SupplyBall (must contain SupplyScript). Type and Studs (distance from you) show only while a supply is on the map. Status/Time is a PERSISTENT cycle timer: starts at 0 when a supply spawns, KEEPS RUNNING after someone takes it, and only resets to 0 when the next supply spawns. Next in: counts down to the next spawn (cycle = 120s per the game description). Drag it anywhere via the title bar.",
     Callback = function(v)
         if supplyPanelGui then supplyPanelGui.Enabled = v end
         if v then StartLoop("SupplyPanelTick", 0.5, spUpdate) else StopLoop("SupplyPanelTick") end
@@ -1205,9 +1224,6 @@ MiscTab:CreateButton({
         notify("Instant E → " .. instantE() .. " prompts", "check-circle")
     end,
 })
-
---// [V3.6] TELEPORT ZONES - quick teleports to the main map zones
-
 
 MiscTab:CreateSection("Movement (CFrame - Anti-Cheat Safe)")
 
