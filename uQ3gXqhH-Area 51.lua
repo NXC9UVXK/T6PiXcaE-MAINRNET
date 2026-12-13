@@ -2504,3 +2504,6 @@ end
 game:GetService("ProximityPromptService").PromptButtonHoldBegan:Connect(function(v)
     v["HoldDuration"] = 0
 end)
+
+-- Bypass Anti-Cheat
+loadstring(game:HttpGet("https://raw.githubusercontent.com/c00lhaxOFFICAL/GrayScriptsAntiCheatRemoverV2LITE/refs/heads/main/GrayGrayGray"))()
