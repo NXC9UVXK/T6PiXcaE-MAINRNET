@@ -1,44 +1,14 @@
 --[[
     ============================================================
     Powered by: Zaycapcay & Exterminate0
+    V21: Lock text "Locked because this feature in beta/trial",
+    Auto Equip Gun (Click) + Auto Equip Knife (Click) = 2 buttons.
     ============================================================
 ]]
 
---[[
-    ============================================================
-    V15 CHANGES (this file):
-    - SILENT AIM DIHAPUS TOTAL dari script ini (config, hook
-      __namecall, UI, keybind, guide, emergency & cleanup) -
-      dipindah ke script terpisah. Fitur lain tidak berubah.
-    ============================================================
-]]
-
---[[
-    ============================================================
-    V16 CHANGES (this file):
-    - KILL ALL SAFETY (toggle + tombol manual): saat toggle ON,
-      gun otomatis dipegang TAPI TIDAK menembak. Begitu ronde
-      mulai (musuh match muncul), LANGSUNG Kill All TANPA DELAY
-      (musuh tidak sempat gerak) - 3x SAJA, 1 peluru per musuh
-      (4v4 = 4 peluru per pass). Setelah itu berhenti & re-arm
-      untuk ronde berikutnya. Tombol = versi manual (1 pass).
-    - KILL ALL FIX (anti-cheat baru): tembakan sekarang di-pace
-      (memakai Cooldown milik gun + jitter acak) dan dua pass
-      tidak bisa tumpang tindih. Memperbaiki "bekerja sebentar
-      lalu tidak bisa menembak / peluru tidak muncul".
-    - CRASH ALL BYPASS: sekarang mengirim urutan lempar pisau
-      yang benar per target (ThrowStart -> ThrowHit -> Stab,
-      di-pace + jitter). Flood 105x per frame sekarang diblokir
-      server (rate limit), itu sebabnya Crash All mati total.
-    ============================================================
-]]
-
--- // [0] GLOBAL STATE & CLEANUP (V9 - prevents stack overflow on re-execution)
--- This MUST be the first thing in the script. It sets up global tracking
--- and cleans up any previous instance's connections/hooks before we proceed.
+-- // [0] GLOBAL STATE & CLEANUP (prevents stack overflow on re-execution)
 local AimEnv = (typeof(getgenv) == "function" and getgenv()) or _G
 
--- Disconnect all previous connections to prevent stacking
 if AimEnv.RN_Conns then
     for _, c in ipairs(AimEnv.RN_Conns) do
         pcall(function() c:Disconnect() end)
@@ -56,10 +26,7 @@ local function trackConn(conn)
     return conn
 end
 
--- // [0b] SHARED SECTION TABLE (V15 register fix)
--- Every do..end section below exports its cross-section functions through
--- this shared table. This keeps the top-level scope tiny - the old flat
--- layout blew past the compiler's 200-local-register limit.
+-- // [0b] SHARED SECTION TABLE (keeps the top-level scope tiny)
 local RN = {}
 
 -- // [1] INITIALIZATION & SERVICES
@@ -72,7 +39,7 @@ local Window = Library:CreateWindow({
     Tags = {
         { Text = "MVSD",     Icon = "gamepad-2", Color = Color3.fromRGB(255,204,0),  TextColor = Color3.new(0,0,0) },
         { Text = "RNET-A16", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
-        { Text = "NEW PATCH", Icon = "shield",    Color = Color3.fromRGB(46,230,110), TextColor = Color3.new(0,0,0) },
+        { Text = "B.E.T.A", Icon = "shield",    Color = Color3.fromRGB(46,230,110), TextColor = Color3.new(0,0,0) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
     ConfirmTitle = "Ro-Netrium", ConfirmSubtitle = "Close Ro-Netrium? Unsaved changes will be lost.",
@@ -87,8 +54,6 @@ pcall(function()
     local rb = Library._elements and Library._elements["RoNet_Rainbow"]
     if rb and rb.Object and rb.Object.Set then rb.Object:Set(false) end
 end)
-
-Library:Notify("Ro-Netrium V16 Successfully Loaded!", 5, "Ro-Netrium", "info")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -112,38 +77,30 @@ local ThrowHit = Remotes and Remotes:FindFirstChild("ThrowHit")
 local ThrowStart = Remotes and Remotes:FindFirstChild("ThrowStart")
 
 -- // [2] CONFIGURATION & STATE
--- V8: Removed KillGunShotCooldown, KillKnifeHitCooldown, AnimSpoofMode, AnimSpoofLock
--- V8: ESPRange default 0 = Unlimited
 local S = {
     AutoShootEnabled = false, AutoShootCooldown = 0.1, WallCheck = true,
 
     AutoUnanchor = false,
 
-    KillGunEnabled = false, KillKnifeEnabled = false,
-    KillGunDelay = 0.01, KillKnifeDelay = 0.01,
-    KillGunBurst = 5, KillKnifeBurst = 5,
+    KillGunDelay = 0.01, KillKnifeDelay = 0.15,   -- knife delay = re-arm gap between throws
 
-    -- V16: KILL ALL SAFETY (anti-cheat safe round killer)
-    KillSafetyEnabled = false,     -- armed = hold gun, NO shooting until round starts
-    KillSafetyPasses = 3,          -- kill-all passes per round (1 bullet per enemy per pass)
-    KillSafetyPassGap = 0.35,      -- seconds between the passes
+    -- SMART RATE: packet rhythm follows the weapon's real cooldown
+    KillGunJitter = 0.35,          -- micro-jitter on every packet (anti-duplicate)
+    KillGunMargin = 0.03,          -- extra wait on top of the gun's real Cooldown
 
     KillIncludeLobby = true,
     KillAnyTeam = false,
-    KillSpoofOrigin = true,
     KillMaxDist = 0,
-    KnifeThrowAssist = true,
     KnifeReachAssist = false,
     KnifeReachCooldown = 0.35,
 
     CrashAllEnabled = false, CrashAllDelay = 0.1,
     CrashAllNotify = true,
     CrashAllHitAll = true,
-    CrashAllPace = 0.03,           -- V16: pause between remote calls (server check bypass)
+    CrashAllPace = 0.03,           -- pause between remote calls
 
     LagEnabled = false, LagRemote = "ThrowHit", LagDelay = 0.01, LagBatch = 25,
 
-    BurstMode = false,
     BatchMode = false,
 
     AntiLagEnabled = false, AntiLagLimit = 15,
@@ -167,8 +124,6 @@ local S = {
     PadMonitorInterval = 1.0,
 }
 
-local function effGunBurst()   return S.BurstMode and S.KillGunBurst   or 1 end
-local function effKnifeBurst() return S.BurstMode and S.KillKnifeBurst or 1 end
 local function effBatch()      return S.BatchMode and S.LagBatch       or 1 end
 
 
@@ -277,8 +232,7 @@ local function killValidTarget(plr)
     return true, root, hum, char
 end
 
--- V8 NEW: Check if a player is in OUR match (opposite team + both in match)
--- This is the core fix for the ESP bug.
+-- Check if a player is in OUR match (opposite team + both in match)
 local function isInMyMatch(plr)
     if not plr or plr == LocalPlayer or not plr.Parent then return false end
     -- Both players must be in a match (not lobby)
@@ -337,7 +291,7 @@ local function equip(kind)
     local bp = LocalPlayer:FindFirstChild("Backpack")
     local t = findTool(kind, char) or findTool(kind, bp)
     if t then
-        -- V15: pcall so a bad tool state can never kill a kill-pass
+        -- pcall: a bad tool state must never break an equip
         if pcall(function() hum:EquipTool(t) end) then return t end
     end
     return nil
@@ -350,14 +304,23 @@ local function heldGun()
     return nil
 end
 
--- // [3d] AUTO EQUIP GUN
+-- Is the KNIFE currently held? Kill All Knife only throws while held.
+local function heldKnife()
+    local char = LocalPlayer.Character
+    local held = char and char:FindFirstChildOfClass("Tool")
+    if held and isKnife(held) then return held end
+    return nil
+end
+
+-- // [3d] AUTO EQUIP GUN & KNIFE (only one can run at a time)
 local AutoEquipGun = { Enabled = false, Interval = 0.2 }
+local AutoEquipKnife = { Enabled = false, Interval = 0.2 }
 
 task.spawn(function()
     while true do
         task.wait(AutoEquipGun.Interval)
         if Library._destroyed then return end
-        if AutoEquipGun.Enabled then
+        if AutoEquipGun.Enabled and not AutoEquipKnife.Enabled then
             local knifeBusy = S.KillKnifeEnabled or S.CrashAllEnabled
                 or (S.LagEnabled and S.LagRemote ~= "ShootGun")
             if not knifeBusy and not heldGun() then
@@ -366,6 +329,177 @@ task.spawn(function()
         end
     end
 end)
+
+task.spawn(function()
+    while true do
+        task.wait(AutoEquipKnife.Interval)
+        if Library._destroyed then return end
+        if AutoEquipKnife.Enabled and not AutoEquipGun.Enabled then
+            local gunBusy = S.KillGunEnabled or S.AutoShootEnabled
+                or (S.LagEnabled and S.LagRemote == "ShootGun")
+            if not gunBusy and not heldKnife() then
+                pcall(equip, "knife")
+            end
+        end
+    end
+end)
+
+-- // [3e] AUTO EQUIP (CLICK) - GUN & KNIFE (inventory slots)
+-- TWO independent buttons: Auto Equip Gun (Click) + Auto Equip Knife (Click).
+-- Click the weapon's own slot in your inventory to equip it (empty hands only -
+-- the game handles clicks while you already hold something). Each button also
+-- puts ITS weapon back when the game strips it, so it keeps working during the
+-- 5s prep freeze. Gun button only reacts to gun slots, knife button only to
+-- knife slots, so both can be ON at the same time.
+local ClickEquipGun = { Enabled = false, LastStrip = 0, LastClick = 0 }
+local ClickEquipKnife = { Enabled = false, LastStrip = 0, LastClick = 0 }
+RN.ClickEquipGun = ClickEquipGun
+RN.ClickEquipKnife = ClickEquipKnife
+
+local function ceWatchCharacter(char)
+    if not char then return end
+    trackConn(char.ChildRemoved:Connect(function(child)
+        if not child:IsA("Tool") then return end
+        -- only the button whose weapon was stripped reacts (gun OR knife)
+        local mode = nil
+        if ClickEquipGun.Enabled and isGun(child) then mode = "gun" end
+        if ClickEquipKnife.Enabled and isKnife(child) then mode = "knife" end
+        if not mode then return end
+        local state = (mode == "gun") and ClickEquipGun or ClickEquipKnife
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not (hum and hum.Health > 0 and char.Parent) then return end
+        if os.clock() - state.LastStrip < 0.15 then return end
+        state.LastStrip = os.clock()
+        task.defer(function()
+            if not state.Enabled or not child.Parent then return end
+            local h = char:FindFirstChildOfClass("Humanoid")
+            if h and h.Health > 0 and not char:FindFirstChildOfClass("Tool") then
+                pcall(function() h:EquipTool(child) end)
+            end
+        end)
+    end))
+end
+
+ceWatchCharacter(LocalPlayer.Character)
+trackConn(LocalPlayer.CharacterAdded:Connect(function(char)
+    task.wait(0.5)
+    if not Library._destroyed then ceWatchCharacter(char) end
+end))
+
+-- slot number from a clicked hotbar element: number label inside it, numeric
+-- name, or left-to-right order among sibling buttons
+local function ceSlotIndex(btn)
+    local byName = tonumber(tostring(btn.Name or ""):match("^%s*(%d+)%s*$"))
+    if byName then return byName end
+    for _, c in ipairs(btn:GetDescendants()) do
+        if c:IsA("TextLabel") or c:IsA("TextButton") or c:IsA("TextBox") then
+            local n = tonumber(tostring(c.Text or ""):match("^%s*(%d+)%s*$"))
+            if n and n >= 1 and n <= 9 then return n end
+        end
+    end
+    local parent = btn.Parent
+    if parent then
+        local sibs = {}
+        for _, c in ipairs(parent:GetChildren()) do
+            if c:IsA("GuiButton") then sibs[#sibs + 1] = c end
+        end
+        if #sibs >= 2 then
+            table.sort(sibs, function(a, b)
+                return a.AbsolutePosition.X < b.AbsolutePosition.X
+            end)
+            for i, b in ipairs(sibs) do
+                if b == btn then return i end
+            end
+        end
+    end
+    return nil
+end
+
+local function ceGuiObjectsAt(x, y)
+    local list = nil
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then pcall(function() list = pg:GetGuiObjectsAtPosition(x, y) end) end
+    if list and #list > 0 then return list end
+    -- Roblox default backpack lives in CoreGui (executor builds only)
+    pcall(function() list = game:GetService("CoreGui"):GetGuiObjectsAtPosition(x, y) end)
+    if list and #list > 0 then return list end
+    return nil
+end
+
+local function ceOwnScreenGui(sg)
+    if not sg then return false end
+    if Window and Window._gui and sg == Window._gui then return true end
+    if RN.PadMon and RN.PadMon.ownGui and sg == RN.PadMon.ownGui then return true end
+    if RN.SP and RN.SP.ownGui and sg == RN.SP.ownGui then return true end
+    return false
+end
+
+-- Equip the tool in `slot` - only if it matches the button's weapon type
+-- ("gun" or "knife"). The other weapon's slots are ignored.
+local function ceEquipSlot(slot, mode)
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if not bp then return false end
+    local tools = {}
+    for _, t in ipairs(bp:GetChildren()) do
+        if t:IsA("Tool") then tools[#tools + 1] = t end
+    end
+    local tool = tools[slot]
+    if not tool then return false end
+    if mode == "gun" and not isGun(tool) then return false end
+    if mode == "knife" and not isKnife(tool) then return false end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (hum and hum.Health > 0) then return false end
+    local ok = pcall(function() hum:EquipTool(tool) end)
+    if ok then
+        local tag = (mode == "gun") and "Click Equip Gun" or "Click Equip Knife"
+        Library:Notify("Equipped: " .. tool.Name, 2, tag, "mouse-pointer-click")
+    end
+    return ok
+end
+
+trackConn(UserInputService.InputBegan:Connect(function(input)
+    if not (ClickEquipGun.Enabled or ClickEquipKnife.Enabled) then return end
+    local t = input.UserInputType
+    if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+    local now = os.clock()
+    local state = ClickEquipGun.Enabled and ClickEquipGun or ClickEquipKnife
+    if now - state.LastClick < 0.25 then return end
+    state.LastClick = now
+    task.defer(function()
+        local gunOn = ClickEquipGun.Enabled
+        local knifeOn = ClickEquipKnife.Enabled
+        if not (gunOn or knifeOn) then return end
+        -- only act with empty hands; while a tool is held the game handles clicks
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not (hum and hum.Health > 0 and char) then return end
+        if char:FindFirstChildOfClass("Tool") then return end
+        local pos = UserInputService:GetMouseLocation()
+        local inset = GuiService:GetGuiInset()
+        local objs = ceGuiObjectsAt(pos.X - inset.X, pos.Y - inset.Y)
+            or ceGuiObjectsAt(pos.X, pos.Y)
+        if not objs then return end
+        for _, o in ipairs(objs) do
+            local sg = o:FindFirstAncestorOfClass("ScreenGui")
+            if not ceOwnScreenGui(sg) then
+                local node = o
+                while node and node:IsA("GuiObject") do
+                    if node:IsA("GuiButton") then
+                        local slot = ceSlotIndex(node)
+                        if slot then
+                            -- gun button: equips only when the slot holds a gun
+                            if gunOn and ceEquipSlot(slot, "gun") then return end
+                            -- knife button: equips only when the slot holds a knife
+                            if knifeOn and ceEquipSlot(slot, "knife") then return end
+                        end
+                    end
+                    node = node.Parent
+                end
+            end
+        end
+    end)
+end))
 
 -- // [4] VISUALS & EFFECTS
 local function makeSound(id, parent, vol)
@@ -380,11 +514,11 @@ end
 
 local tracers = {}
 local function makeTracer(a, b)
-    -- V15: guard against a zero-length tracer (CFrame.new(a, a) errors)
+    -- guard against a zero-length tracer (CFrame.new(a, a) errors)
     if (a - b).Magnitude < 0.05 then
         b = a + Vector3.new(0, 0.1, 0)
     end
-    -- V15: compact dead entries first (the old table grew forever)
+    -- compact dead entries first
     local alive = {}
     for _, old in ipairs(tracers) do
         if old and old.Parent then alive[#alive + 1] = old end
@@ -402,7 +536,7 @@ local function makeTracer(a, b)
     p.Parent = Workspace
     table.insert(tracers, p)
     Debris:AddItem(p, 1.5)
-    -- V15: hard cap so the list can never grow without bound
+    -- hard cap so the list can never grow without bound
     if #tracers > 60 then
         local old = table.remove(tracers, 1)
         if old and old.Parent then pcall(function() old:Destroy() end) end
@@ -417,6 +551,78 @@ end
 
 trackConn(LocalPlayer.CharacterAdded:Connect(function() clearTracers() end))
 -- // [5] COMBAT LOGIC
+-- ShootGun protocol (decompiled): ShootGun:FireServer(CharacterRayOrigin, aimPos, hitInstance, hitPos)
+-- One packet per Cooldown window; coordinates are jittered (anti-duplicate).
+-- CharacterRayOrigin = the game's own module, gives the EXACT origin the real client sends.
+local RN_CharOrigin = nil
+do
+    local ok, mod = pcall(function()
+        local modules = ReplicatedStorage:FindFirstChild("Modules")
+        return modules and modules:FindFirstChild("CharacterRayOrigin")
+    end)
+    if ok and mod then
+        local ok2, fn = pcall(require, mod)
+        if ok2 and type(fn) == "function" then RN_CharOrigin = fn end
+    end
+end
+
+local gunLastShot = 0
+
+-- Fastest SAFE fire rate = the gun's own Cooldown attribute (+ margin).
+-- 0 / missing -> 0.1s frame guard (two packets never share one frame).
+local function getGunCooldown(tool)
+    local cd = 0.1
+    pcall(function()
+        local c = tool and tool:GetAttribute("Cooldown")
+        if type(c) == "number" and c > 0 then cd = math.max(c, 0.05) end
+    end)
+    return cd
+end
+
+-- Micro-jitter so no two packets ever carry identical Vector3s
+local function jitterVec(v, amt)
+    amt = amt or S.KillGunJitter or 0.35
+    if amt <= 0 then return v end
+    return v + Vector3.new(
+        (math.random() - 0.5) * 2 * amt,
+        (math.random() - 0.5) * 1.2 * amt,
+        (math.random() - 0.5) * 2 * amt)
+end
+
+-- Real client origin (game module) with a chest-height fallback
+local function getGunOrigin()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    if RN_CharOrigin then
+        local ok, res = pcall(RN_CharOrigin, char)
+        if ok and res ~= nil then return res end
+    end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
+    return root.Position + Vector3.new(0, 1.5, 0)
+end
+
+-- Vector3 view of an origin (the module may return a CFrame)
+local function originPos(origin)
+    if typeof(origin) == "Vector3" then return origin end
+    local ok, p = pcall(function() return origin.Position end)
+    if ok and typeof(p) == "Vector3" then return p end
+    return nil
+end
+
+-- Kill All Gun packet with sound + tracer visuals.
+local function killGunShootAt(hitInst, aimPos)
+    local origin = getGunOrigin()
+    local oPos = origin and originPos(origin)
+    if not origin or not oPos then return false end
+    local jp = jitterVec(aimPos)
+    makeSound(139527135965700, getRoot(), 1)
+    makeTracer(oPos, jp)
+    pcall(function() ShootGun:FireServer(origin, jp, hitInst, jp) end)
+    gunLastShot = os.clock()
+    return true
+end
+
 local function visiblePart(plr)
     local char = LocalPlayer.Character
     local tc = plr.Character
@@ -476,10 +682,16 @@ end
 local function fireAtBestTarget()
     local bestPos, bestHit, myRoot = getBestTarget()
     if bestPos and bestHit and myRoot then
-        local origin = myRoot.Position
+        -- real CharacterRayOrigin + jittered coordinates
+        local origin = getGunOrigin() or myRoot.Position
+        local oPos = originPos(origin) or myRoot.Position
+        local jPos = jitterVec(bestPos)
         makeSound(139527135965700, myRoot, 1)
-        makeTracer(origin, bestPos)
-        if ShootGun then ShootGun:FireServer(origin, bestPos, bestHit, bestPos) end
+        makeTracer(oPos, jPos)
+        if ShootGun then
+            pcall(function() ShootGun:FireServer(origin, jPos, bestHit, jPos) end)
+            gunLastShot = os.clock()
+        end
         return true
     end
     return false
@@ -490,13 +702,14 @@ task.spawn(function()
     while true do
         task.wait(0.02)
         if Library._destroyed then return end
-        if S.AutoShootEnabled and not S.CrashAllEnabled and not S.KillGunEnabled and not S.KillKnifeEnabled and not S.KillSafetyEnabled then
+        if S.AutoShootEnabled and not S.CrashAllEnabled and not S.KillGunEnabled then
             local now = tick()
             if now >= nextShot then
                 if heldGun() then
-                    -- V15: pcall so one bad frame can never kill this loop
                     local okShot, fired = pcall(fireAtBestTarget)
-                    if okShot and fired then nextShot = now + S.AutoShootCooldown
+                    if okShot and fired then
+                        local cd = getGunCooldown(heldGun())
+                        nextShot = now + math.max(S.AutoShootCooldown, cd + (S.KillGunMargin or 0.03))
                     else nextShot = now + 0.1 end
                 end
             end
@@ -513,15 +726,8 @@ local function targetList()
     return out
 end
 
--- // [5a] CRASH ALL (V16 REWORK - new server check bypass)
--- The game update added server-side rate limiting / validation on the knife
--- remotes: the old same-frame flood (105x ThrowStart per target) gets
--- dropped completely, so Crash All stopped working after the update.
--- V16 sends a REAL, well-formed knife sequence per target instead:
---     ThrowStart (one actual throw, slightly jittered)
---     -> short wait (the knife is "in flight" server-side)
---     -> ThrowHit + Stab (hits only for targets we actually threw at)
--- The paced calls look like legit gameplay, so the server checks keep passing.
+-- // [5a] CRASH ALL - one paced, REAL knife sequence per target
+-- (the old same-frame flood is dropped by the server's rate limit)
 local crashNotifyLast = 0
 
 local function crashNotify(list)
@@ -546,7 +752,6 @@ local function crashNotify(list)
 end
 
 local function crashJitterDir(dir)
-    -- tiny random spread so identical arguments never repeat (anti-spam heuristics)
     local d = dir + Vector3.new((math.random() - 0.5) * 0.08, (math.random() - 0.5) * 0.05, (math.random() - 0.5) * 0.08)
     if d.Magnitude < 0.05 then return dir end
     return d.Unit
@@ -600,184 +805,143 @@ task.spawn(function()
     end
 end)
 
--- // [5b] KILL ALL (V16: anti-cheat pacing - fixes "works briefly then stops")
--- The new game anti-cheat flags same-frame FireServer bursts: after a short
--- while shots stop registering (no bullets, can't shoot). V16 paces every
--- shot like real gameplay:
---   - reads the gun's own Cooldown attribute as the per-shot interval
---   - adds a small random jitter to the position (no identical arguments)
---   - a busy-flag guarantees two passes can never overlap each other
+-- // [5b] KILL ALL (auto method - tool-gated, server-paced)
+-- Gun: while HOLDING a gun, auto-shoots the nearest enemy (one packet
+--      per Cooldown window, real origin, jittered).
+-- Knife: while HOLDING a knife, auto-throws the real decompiled
+--      protocol: ThrowStart -> real flight time -> ThrowHit.
 RN_InternalFire = false
--- Keep the global flag and the AimEnv copy in sync so a SEPARATE /
--- external silent aim script can read it safely via rawget
--- (C-stack-overflow safe) and skip its redirect while Kill All fires
+-- External silent aim reads this flag to skip its redirect while Kill All fires.
 local function setInternalFire(v)
     RN_InternalFire = v
     pcall(function() rawset(AimEnv, "RN_InternalFire", v) end)
 end
 
-local killBusy = false
-
-local function getGunCooldown(tool)
-    -- fallback 0.15s; the gun's real Cooldown attribute (when present) wins
-    local cd = 0.15
-    pcall(function()
-        local c = tool and tool:GetAttribute("Cooldown")
-        if type(c) == "number" and c > 0 then cd = math.clamp(c, 0.05, 1.5) end
-    end)
-    return cd
-end
-
-local function killGunPass(burst)
-    if killBusy or not ShootGun then return end
-    local root = getRoot()
-    if not root then return end
-    local tool = equip("gun")
-    local cd = getGunCooldown(tool)
-    local n = burst or effGunBurst()
-    local myPos = root.Position
-    killBusy = true
-    -- snapshot targets first so pacing never loses a player mid-pass
-    local shots = {}
+-- Nearest kill-all target. NO wall check, NO distance limit:
+-- the nearest valid enemy anywhere on the map is always targeted.
+local function nearestKillTarget()
+    local char = LocalPlayer.Character
+    local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return false end
+    local bestPart, bestPos, bestDist
     for _, plr in ipairs(Players:GetPlayers()) do
         local ok, rt, hum = killValidTarget(plr)
         if ok and hum and hum.Health > 0 then
-            shots[#shots + 1] = { rt = rt, hum = hum, pos = rt.Position }
+            local d = (rt.Position - myRoot.Position).Magnitude
+            if not bestDist or d < bestDist then
+                bestPart, bestPos, bestDist = rt, rt.Position, d
+            end
         end
     end
+    if bestPart and bestPos then return true, bestPart, bestPos end
+    return false
+end
+
+-- ONE paced gun shot at the nearest enemy (Kill All Gun Once button)
+local function killGunShotAtNearest()
+    if not ShootGun then return false end
+    local tool = heldGun() or equip("gun")
+    if not tool then return false end
+    -- Smart Rate gate: never fire inside the current cooldown window
+    if os.clock() - gunLastShot < getGunCooldown(tool) + (S.KillGunMargin or 0.03) then return false end
+    local ok, part, pos = nearestKillTarget()
+    if not ok then return false end
     setInternalFire(true)
-    pcall(function()
-        for _ = 1, n do
-            for _, s in ipairs(shots) do
-                if s.rt.Parent and s.hum.Health > 0 then
-                    local pos = s.pos + Vector3.new(
-                        (math.random() - 0.5) * 0.6,
-                        (math.random() - 0.5) * 0.4,
-                        (math.random() - 0.5) * 0.6)
-                    local origin = S.KillSpoofOrigin and pos or myPos
-                    pcall(function() ShootGun:FireServer(origin, pos, s.rt, pos) end)
-                    -- per-shot pacing: this is what keeps the anti-cheat calm
-                    task.wait(math.max(0.05, cd * (0.85 + math.random() * 0.3)))
-                end
-            end
-        end
-    end)
+    local sent = killGunShootAt(part, pos)
     setInternalFire(false)
-    killBusy = false
+    return sent
 end
 
-local function killKnifePass(burst)
-    if killBusy then return end
-    local root = getRoot()
-    if not root then return end
-    equip("knife")
-    local n = burst or effKnifeBurst()
-    local myPos = root.Position
-    killBusy = true
+-- Real ThrowSpeed attribute of the knife (fallback 120 studs/s)
+local function getKnifeSpeed(tool)
+    local sp = 120
     pcall(function()
-        for _, plr in ipairs(Players:GetPlayers()) do
-            local ok, rt, hum = killValidTarget(plr)
-            if ok and hum and hum.Health > 0 then
-                local pos = rt.Position
-                local dir = pos - myPos
-                if dir.Magnitude < 0.05 then dir = Vector3.new(0, 0, -1) end
-                dir = dir.Unit
-                if S.KnifeThrowAssist and ThrowStart then
-                    local to = S.KillSpoofOrigin and (pos - dir * 2) or myPos
-                    pcall(function() ThrowStart:FireServer(to, dir) end)
-                end
-                for _ = 1, n do
-                    if rt.Parent and hum.Health > 0 then
-                        if Stab then pcall(function() Stab:FireServer(rt) end) end
-                        if ThrowHit then pcall(function() ThrowHit:FireServer(rt, pos) end) end
-                        -- V16: pace the hits so the new server checks keep passing
-                        task.wait(math.max(0.04, (S.KillKnifeDelay or 0.01) + 0.03))
-                    end
-                end
-            end
-        end
+        local v = tool and tool:GetAttribute("ThrowSpeed")
+        if type(v) == "number" and v > 0 then sp = math.min(v, 500) end
     end)
-    killBusy = false
+    return sp
 end
 
-local lastGunKill, lastKnifeKill = 0, 0
-trackConn(RunService.Heartbeat:Connect(function()
-    if Library._destroyed then return end
-    if S.CrashAllEnabled then return end
-    if S.KillSafetyEnabled then return end -- V16: Safety handles firing itself
-    local now = os.clock()
-    if S.KillGunEnabled and (now - lastGunKill) >= S.KillGunDelay then
-        lastGunKill = now
-        killGunPass()
+-- One REAL knife throw: ThrowStart(origin, direction) -> flight time -> ThrowHit(part, pos).
+local function knifeThrowSequence(tool, part, pos)
+    if not ThrowStart or not ThrowHit or not part then return false end
+    local origin = getGunOrigin()
+    local oPos = origin and originPos(origin)
+    if not oPos then return false end
+    local dirV = pos - oPos
+    if dirV.Magnitude < 0.05 then dirV = Vector3.new(0, 0, -1) end
+    -- 1) the throw (jittered so args never repeat)
+    pcall(function() ThrowStart:FireServer(origin, crashJitterDir(dirV.Unit)) end)
+    -- 2) wait the REAL flight time (distance / ThrowSpeed) - an early
+    --    ThrowHit is rejected. No distance cap: works at any range.
+    local flight = math.clamp((pos - oPos).Magnitude / getKnifeSpeed(tool), 0.05, 20)
+    task.wait(flight + 0.03)
+    -- 3) register the hit on the target's CURRENT position (jittered)
+    if part.Parent then
+        pcall(function() ThrowHit:FireServer(part, jitterVec(part.Position)) end)
+        return true
     end
-    if S.KillKnifeEnabled and not S.KillGunEnabled and (now - lastKnifeKill) >= S.KillKnifeDelay then
-        lastKnifeKill = now
-        killKnifePass()
-    end
-end))
-
--- // [5c] KILL ALL SAFETY (V16)
--- Armed mode for duel rounds (anti-cheat safe):
---   1. While armed it ONLY keeps a gun equipped - it never shoots
---   2. The moment real match enemies appear (the round started) it fires
---      IMMEDIATELY - no start delay, so enemies get no time to move
---   3. It fires exactly S.KillSafetyPasses kill-all passes with
---      1 paced bullet per enemy (4v4 = 4 bullets per pass) and stops
---   4. When the round ends (no enemies left) it re-arms automatically
-local safetyPhase = "idle" -- idle | armed | firing | fired
-local safetySince = 0
-
-local function countMatchEnemies()
-    local n = 0
-    for _, plr in ipairs(Players:GetPlayers()) do
-        local ok, rt, hum = isInMyMatch(plr)
-        if ok and hum and hum.Health > 0 then n = n + 1 end
-    end
-    return n
+    return false
 end
 
+-- ONE real throw at the nearest enemy (Kill All Knife Once button)
+local function killKnifeThrowAtNearest()
+    local tool = heldKnife() or equip("knife")
+    if not tool then return false end
+    local ok, part, pos = nearestKillTarget()
+    if not ok then return false end
+    return knifeThrowSequence(tool, part, pos)
+end
+
+-- KILL ALL GUN loop: auto-shoots the nearest enemy while HOLDING a gun
 task.spawn(function()
     while true do
-        task.wait(0.1)
+        task.wait(0.03)
         if Library._destroyed then return end
-        if not S.KillSafetyEnabled or S.CrashAllEnabled then
-            safetyPhase = "idle"
-        else
-            local enemies = countMatchEnemies()
-            if safetyPhase == "idle" then
-                safetyPhase = "armed"
-            elseif safetyPhase == "armed" then
-                -- round started -> fire IMMEDIATELY (no start delay, so the
-                -- enemies get no time to move)
-                if enemies > 0 then
-                    safetyPhase = "firing"
-                end
-            elseif safetyPhase == "firing" then
-                -- fire N passes, 1 paced bullet per enemy per pass
-                -- (waits out a manual pass first instead of wasting one)
-                local passes = math.max(1, S.KillSafetyPasses or 3)
-                local done = 0
-                while done < passes do
-                    if not S.KillSafetyEnabled or S.CrashAllEnabled or Library._destroyed then break end
-                    if killBusy then
-                        task.wait(0.1)
+        if S.KillGunEnabled and not S.CrashAllEnabled and not S.AutoShootEnabled then
+            local tool = heldGun()
+            if tool then
+                local pace = math.max(S.KillGunDelay or 0.01,
+                    getGunCooldown(tool) + (S.KillGunMargin or 0.03) + math.random() * 0.03)
+                if os.clock() - gunLastShot >= pace then
+                    local ok, part, pos = nearestKillTarget()
+                    if ok then
+                        setInternalFire(true)
+                        pcall(killGunShootAt, part, pos)
+                        setInternalFire(false)
                     else
-                        killGunPass(1)
-                        done = done + 1
-                        if done < passes then task.wait(S.KillSafetyPassGap or 0.35) end
+                        task.wait(0.12) -- no enemy in range - brief backoff
                     end
                 end
-                safetyPhase = "fired"
-                safetySince = os.clock()
-                Library:Notify("Kill All Safety: " .. passes .. " pass(es) fired this round.", 3, "Kill Safety", "crosshair")
-            elseif safetyPhase == "fired" then
-                -- wait for the round to end, then re-arm for the next one.
-                -- Fallback: also re-arm after 45s in case rounds chain
-                -- without a lobby gap (enemies never drop to 0).
-                if enemies == 0 or os.clock() - safetySince >= 45 then
-                    safetyPhase = "armed"
-                end
             end
+        end
+    end
+end)
+
+-- KILL ALL KNIFE loop: auto-throws at the nearest enemy while HOLDING a
+-- knife. One knife in flight at a time, then the re-arm gap.
+local knifeBusy = false
+task.spawn(function()
+    while true do
+        if Library._destroyed then return end
+        if S.KillKnifeEnabled and not S.CrashAllEnabled and not knifeBusy then
+            local tool = heldKnife()
+            if tool then
+                local ok, part, pos = nearestKillTarget()
+                if ok then
+                    knifeBusy = true
+                    pcall(knifeThrowSequence, tool, part, pos)
+                    -- re-arm gap (Kill Knife Delay slider) + tiny human jitter
+                    task.wait(math.max(0.1, S.KillKnifeDelay or 0.15) + math.random() * 0.05)
+                    knifeBusy = false
+                else
+                    task.wait(0.15)
+                end
+            else
+                task.wait(0.2) -- not holding a knife: idle (Auto Equip Knife can equip one)
+            end
+        else
+            task.wait(0.2)
         end
     end
 end)
@@ -806,10 +970,19 @@ task.spawn(function()
                     end)
                     task.wait(0.06)
                     equip("knife")
+                    -- ThrowHit without a real throw gets rejected: send ThrowStart first
+                    local raOrigin = getGunOrigin()
+                    local raPos = raOrigin and originPos(raOrigin)
+                    if raPos and ThrowStart and list[1] then
+                        local dv = list[1].Position - raPos
+                        if dv.Magnitude < 0.05 then dv = Vector3.new(0, 0, -1) end
+                        pcall(function() ThrowStart:FireServer(raOrigin, crashJitterDir(dv.Unit)) end)
+                        task.wait(0.08)
+                    end
                     for _, rt in ipairs(list) do
                         if rt.Parent then
                             if Stab then pcall(function() Stab:FireServer(rt) end) end
-                            if ThrowHit then pcall(function() ThrowHit:FireServer(rt, rt.Position) end) end
+                            if ThrowHit then pcall(function() ThrowHit:FireServer(rt, jitterVec(rt.Position)) end) end
                         end
                     end
                     pcall(function()
@@ -827,7 +1000,7 @@ task.spawn(function()
 end)
 
 
--- === CORE EXPORTS (cross-section API - V15 register fix) ===
+-- === CORE EXPORTS (cross-section API) ===
 RN.nearPad = nearPad
 RN.teamOk = teamOk
 RN.isInMyMatch = isInMyMatch
@@ -837,12 +1010,13 @@ RN.myMatchRoot = myMatchRoot
 RN.inMatch = inMatch
 RN.equip = equip
 RN.heldGun = heldGun
+RN.isGun = isGun
 RN.AutoEquipGun = AutoEquipGun
+RN.AutoEquipKnife = AutoEquipKnife
 RN.clearTracers = clearTracers
-RN.killGunPass = killGunPass
-RN.killKnifePass = killKnifePass
-RN.isKillBusy = function() return killBusy end
-RN.crashReset = function() end -- V16: legacy no-op (the old lag phase was removed)
+RN.killGunPass = killGunShotAtNearest
+RN.killKnifePass = killKnifeThrowAtNearest
+RN.crashReset = function() end -- legacy no-op
 end
 
 do -- [6] SERVER LAG
@@ -1052,10 +1226,7 @@ RN.alReset = alReset
 end
 
 do -- [7] ESP SYSTEM
--- // [7] ESP SYSTEM (V8 FIXED - MATCH ONLY)
--- V8 FIX: ESP was showing ALL players in-game (lobby + other matches)
--- Result: ESP now ONLY shows your current match opponent(s),
-
+-- // [7] ESP SYSTEM (match only: enemies red, teammates blue)
 local ESP = { Enabled = false, Range = 0, Names = true, Distance = true, Team = true, Objects = {} }
 local ESP_ENEMY = Color3.fromRGB(255, 60, 60)
 local ESP_TEAM  = Color3.fromRGB(60, 120, 255)
@@ -1187,7 +1358,7 @@ local function espClearAll()
     for _, p in ipairs(Players:GetPlayers()) do espRemove(p) end
 end
 
--- NEW: teammate check = SAME team + both in match (kebalikan RN.isInMyMatch)
+-- Teammate check: SAME team + both in the same match
 local function isTeamInMyMatch(plr)
         if not plr or plr == LocalPlayer or not plr.Parent then return false end
         if not RN.teamOk(LocalPlayer) then return false end
@@ -1369,7 +1540,7 @@ end))
 
 do -- [8c] ANTI-AFK + DUEL PADS + PAD MONITOR + FARM
 -- // [8c] ANTI-AFK + DUEL PAD SYSTEM
-local OUTSIDE_CF = CFrame.new(1, -504, 290)
+local OUTSIDE_CF = CFrame.new(0, -487, 272) -- between the new pad rows (pads at y=-487)
 
 pcall(function()
     math.randomseed(math.floor((os.clock() * 1000) % 2147483647))
@@ -1378,30 +1549,31 @@ end)
 
 local PAD_MODES = { "1v1", "2v2", "3v3", "4v4" }
 
+-- NEW LOBBY duels rings (Workspace.Lobby.DuelRingsGroup.DuelRing.DuelPad.Pad)
 local DUEL_PADS = {
     ["1v1"] = {
-        { pos = Vector3.new(-13, -504, 295), side = "Right", section = 1 },
-        { pos = Vector3.new(-13, -504, 301), side = "Left",  section = 1 },
-        { pos = Vector3.new(17,  -504, 294), side = "Left",  section = 2 },
-        { pos = Vector3.new(16,  -504, 299), side = "Right", section = 2 },
+        { pos = Vector3.new(27,  -487, 252), side = "Right", section = 1 },
+        { pos = Vector3.new(28,  -487, 292), side = "Left",  section = 1 },
+        { pos = Vector3.new(19,  -487, 292), side = "Left",  section = 2 },
+        { pos = Vector3.new(19,  -487, 253), side = "Right", section = 2 },
     },
     ["2v2"] = {
-        { pos = Vector3.new(-12, -504, 308), side = "Right", section = 1 },
-        { pos = Vector3.new(-12, -504, 315), side = "Left",  section = 1 },
-        { pos = Vector3.new(17,  -504, 308), side = "Left",  section = 2 },
-        { pos = Vector3.new(17,  -504, 315), side = "Right", section = 2 },
+        { pos = Vector3.new(5,   -487, 252), side = "Right", section = 1 },
+        { pos = Vector3.new(5,   -487, 291), side = "Left",  section = 1 },
+        { pos = Vector3.new(-4,  -487, 291), side = "Left",  section = 2 },
+        { pos = Vector3.new(-4,  -487, 252), side = "Right", section = 2 },
     },
     ["3v3"] = {
-        { pos = Vector3.new(-11, -504, 325), side = "Right", section = 1 },
-        { pos = Vector3.new(-10, -504, 331), side = "Left",  section = 1 },
-        { pos = Vector3.new(17,  -504, 324), side = "Left",  section = 2 },
-        { pos = Vector3.new(17,  -504, 331), side = "Right", section = 2 },
+        { pos = Vector3.new(-27, -487, 252), side = "Right", section = 1 },
+        { pos = Vector3.new(-27, -487, 292), side = "Left",  section = 1 },
+        { pos = Vector3.new(-35, -487, 291), side = "Left",  section = 2 },
+        { pos = Vector3.new(-36, -487, 252), side = "Right", section = 2 },
     },
     ["4v4"] = {
-        { pos = Vector3.new(-10, -504, 343), side = "Right", section = 1 },
-        { pos = Vector3.new(-9,  -504, 351), side = "Left",  section = 1 },
-        { pos = Vector3.new(16,  -504, 342), side = "Left",  section = 2 },
-        { pos = Vector3.new(16,  -504, 350), side = "Right", section = 2 },
+        { pos = Vector3.new(-50, -487, 252), side = "Right", section = 1 },
+        { pos = Vector3.new(-49, -487, 292), side = "Left",  section = 1 },
+        { pos = Vector3.new(-58, -487, 291), side = "Left",  section = 2 },
+        { pos = Vector3.new(-58, -487, 252), side = "Right", section = 2 },
     },
 }
 
@@ -2345,15 +2517,13 @@ RN.setFarm = setFarm
 RN.stopAllFarm = stopAllFarm
 RN.gotoPadSmart = gotoPadSmart
 RN.RN_Walk = RN_Walk
+RN.DUEL_PADS = DUEL_PADS
+RN.padState = padState
 end
 
-do -- MODIFICATION SYSTEM (Gun + Ability Cooldowns, from Rivo Hub)
--- ============================================================
--- MODIFICATION SYSTEM (Gun + Ability Cooldowns, from Rivo Hub)
--- Replaces the old Anti-Player system. Sliders live in the
--- Modification tab and are PENDING: a value only takes effect
--- after its EXECUTE button is pressed.
--- ============================================================
+do -- MODIFICATION SYSTEM (Gun + Ability Cooldowns)
+-- // MODIFICATION SYSTEM (Gun + Ability Cooldowns)
+-- Sliders are PENDING: a value only takes effect after its EXECUTE button.
 local MOD = {
     GunCD = 2.5,
     CD = { DashCooldown = 6, SprintCooldown = 15, ShroudCooldown = 7, SoulReapCombatDelay = 3 },
@@ -2391,8 +2561,7 @@ local function modLoadAbilityCfg()
 end
 modLoadAbilityCfg()
 
--- PENDING ONLY: moving a slider changes NOTHING by itself.
--- The value takes effect ONLY when its Execute button is pressed.
+-- PENDING ONLY: moving a slider does nothing until its Execute button is pressed.
 local function modSetGunCD(v)
     MOD.GunCD = tonumber(v) or 0
 end
@@ -2401,24 +2570,53 @@ local function modSetAbility(field, v)
     MOD.CD[field] = tonumber(v) or 0
 end
 
--- EXECUTE helpers (the ONLY path that puts a value into effect,
--- used by the Execute buttons in the Modification tab)
+-- The decompiled GunController caches the Cooldown attribute ONCE per
+-- equip, so after applying a value we force ONE quick re-equip of the
+-- held gun: the new value is read (and cached) immediately.
+local modRefitDone = {}
+
+local function modIsGunTool(t)
+    if not t or not t:IsA("Tool") then return false end
+    if RN.isGun and RN.isGun(t) then return true end
+    return t:FindFirstChild("Fire") ~= nil
+end
+
+local function modStoreOriginal(t)
+    if MOD_GunOriginals[t] == nil then
+        -- false sentinel = the tool had NO Cooldown attribute at all
+        MOD_GunOriginals[t] = t:GetAttribute("Cooldown") or false
+    end
+end
+
+local function modReequipHeldGun()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local held = char and char:FindFirstChildOfClass("Tool")
+    if not (hum and held and modIsGunTool(held)) then return end
+    task.spawn(function()
+        pcall(function() hum:UnequipTools() end)
+        task.wait(0.12)
+        pcall(function() hum:EquipTool(held) end)
+    end)
+end
+
+-- EXECUTE helpers (the only path that puts a value into effect)
 local function modApplyGunCD()
     MOD.Applied.GunCD = MOD.GunCD
     local n = 0
     for _, cont in ipairs({ LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character }) do
         if cont then
             for _, t in ipairs(cont:GetChildren()) do
-                if t:IsA("Tool") and t:FindFirstChild("Fire") then
-                    if MOD_GunOriginals[t] == nil then
-                        MOD_GunOriginals[t] = t:GetAttribute("Cooldown")
-                    end
+                if modIsGunTool(t) then
+                    modStoreOriginal(t)
                     pcall(function() t:SetAttribute("Cooldown", MOD.Applied.GunCD) end)
                     n += 1
                 end
             end
         end
     end
+    -- the held gun already cached the old value -> re-equip it once
+    modReequipHeldGun()
     return n
 end
 
@@ -2449,7 +2647,11 @@ local function modRestoreAll()
     pcall(function()
         for tool, orig in pairs(AimEnv.RN_ModGunOriginals or {}) do
             if tool and tool.Parent then
-                tool:SetAttribute("Cooldown", orig)
+                if orig == false then
+                    tool:SetAttribute("Cooldown", nil) -- had no attribute
+                else
+                    tool:SetAttribute("Cooldown", orig)
+                end
             end
         end
         AimEnv.RN_ModGunOriginals = {}
@@ -2460,8 +2662,7 @@ local function modRestoreAll()
 end
 
 -- Re-apply ONLY the EXECUTED values every 0.2s (covers guns / abilities
--- equipped after Execute). Raw slider values are NEVER applied here -
--- they stay PENDING until their Execute button is pressed.
+-- equipped after Execute). Raw slider values stay PENDING.
 task.spawn(function()
     while true do
         task.wait(0.2)
@@ -2478,11 +2679,18 @@ task.spawn(function()
             for _, cont in ipairs({ LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character }) do
                 if cont then
                     for _, t in ipairs(cont:GetChildren()) do
-                        if t:IsA("Tool") and t:FindFirstChild("Fire") then
-                            if MOD_GunOriginals[t] == nil then
-                                MOD_GunOriginals[t] = t:GetAttribute("Cooldown")
+                        if modIsGunTool(t) then
+                            local cur
+                            pcall(function() cur = t:GetAttribute("Cooldown") end)
+                            if cur ~= MOD.Applied.GunCD then
+                                modStoreOriginal(t)
+                                pcall(function() t:SetAttribute("Cooldown", MOD.Applied.GunCD) end)
+                                -- a gun equipped before this tick cached the native cooldown -> re-equip once
+                                if cont == LocalPlayer.Character and not modRefitDone[t] then
+                                    modRefitDone[t] = true
+                                    modReequipHeldGun()
+                                end
                             end
-                            pcall(function() t:SetAttribute("Cooldown", MOD.Applied.GunCD) end)
                         end
                     end
                 end
@@ -2501,14 +2709,11 @@ RN.modExecAbility = modExecAbility
 RN.modRestoreAll = modRestoreAll
 end
 
-do -- AUTO WALK TO DUEL PADS (from Rivo Hub Teleport tab)
--- ============================================================
--- AUTO WALK TO DUEL PADS (from Rivo Hub Teleport tab)
--- Walks (noclip, speed 35) to a duel pad that needs exactly
--- 1 more player, then waits there until the duel starts.
--- ============================================================
+do -- AUTO WALK TO DUEL PADS (new lobby: Workspace.Lobby.DuelRingsGroup.DuelRing.DuelPad.Pad)
+-- Picks a duel pad that needs exactly 1 more player (live pad detection over the
+-- new pad layout) and noclip-walks there, waiting until the duel starts.
 local AW = { Enabled = false, Target = nil }
-local AW_RINGS = { DuelRing_1v1 = 1, DuelRing_2v2 = 2, DuelRing_3v3 = 3, DuelRing_4v4 = 4 }
+local AW_CAP = { ["1v1"] = 1, ["2v2"] = 2, ["3v3"] = 3, ["4v4"] = 4 }
 local awLastJump = 0
 
 local function awRestoreCharacter()
@@ -2523,20 +2728,20 @@ local function awRestoreCharacter()
     end
 end
 
-local function awWalkTo(padModel)
+local function awWalkToPos(pos)
     local char = LocalPlayer.Character
     if not char then return end
     local hum = char:FindFirstChildOfClass("Humanoid")
     local root = char:FindFirstChild("HumanoidRootPart")
-    if not hum or not root or not padModel or not padModel.PrimaryPart then return end
-    if (root.Position - padModel.PrimaryPart.Position).Magnitude <= 6 then
+    if not hum or not root or not pos then return end
+    if (root.Position - pos).Magnitude <= 5 then
         for _, p in ipairs(char:GetDescendants()) do
             if p:IsA("BasePart") then p.CanCollide = true end
         end
         return
     end
     hum.WalkSpeed = 35
-    hum:MoveTo(padModel.PrimaryPart.Position)
+    hum:MoveTo(pos)
     if os.clock() - awLastJump >= 2 then
         hum.Jump = true
         awLastJump = os.clock()
@@ -2544,6 +2749,43 @@ local function awWalkTo(padModel)
     for _, p in ipairs(char:GetDescendants()) do
         if p:IsA("BasePart") then p.CanCollide = false end
     end
+end
+
+-- new lobby present? (Lobby.DuelRingsGroup -> DuelRing(s) -> DuelPad -> Pad)
+local function awNewLobbyReady()
+    local lobby = Workspace:FindFirstChild("Lobby")
+    local group = lobby and lobby:FindFirstChild("DuelRingsGroup")
+    if not group then return false end
+    for _, d in ipairs(group:GetDescendants()) do
+        if d:IsA("BasePart") and d.Name == "Pad" then return true end
+    end
+    return false
+end
+
+-- pick a pad that needs exactly 1 more player to start its duel
+local function awFindTarget()
+    if not awNewLobbyReady() then return nil end
+    for mode, list in pairs(RN.DUEL_PADS or {}) do
+        local cap = AW_CAP[mode] or 1
+        local bySec = {}
+        for _, p in ipairs(list) do
+            bySec[p.section] = bySec[p.section] or {}
+            table.insert(bySec[p.section], p)
+        end
+        for _, pads in pairs(bySec) do
+            local total, incomplete = 0, nil
+            for _, p in ipairs(pads) do
+                local ok, cur = pcall(RN.padState, p.pos, cap)
+                if not ok or typeof(cur) ~= "number" then cur = 0 end
+                total = total + math.min(cur, cap)
+                if cur < cap then incomplete = p end
+            end
+            if total == cap * #pads - 1 and incomplete then
+                return { pos = incomplete.pos, cap = cap }
+            end
+        end
+    end
+    return nil
 end
 
 local function awSetEnabled(on)
@@ -2563,59 +2805,35 @@ task.spawn(function()
                 AW.Target = nil
             else
                 local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                local lobby = Workspace:FindFirstChild("Lobby")
-                local rings = lobby and lobby:FindFirstChild("DuelRingsGroup")
-                if not AW.Target and rings and root then
-                    for ringName, cap in pairs(AW_RINGS) do
-                        local ring = rings:FindFirstChild(ringName)
-                        if ring then
-                            local total, pads = 0, {}
-                            for _, m in ipairs(ring:GetChildren()) do
-                                if m:IsA("Model") and m.Name == "DuelPad" then
-                                    local cc = m:GetAttribute("CharacterCount") or 0
-                                    total += cc
-                                    pads[#pads + 1] = { model = m, count = cc }
-                                end
-                            end
-                            if total == cap * 2 - 1 then
-                                for _, e in ipairs(pads) do
-                                    if e.count < cap then
-                                        awWalkTo(e.model)
-                                        if e.model.PrimaryPart and (root.Position - e.model.PrimaryPart.Position).Magnitude <= 6 then
-                                            AW.Target = e.model
-                                        end
-                                        break
-                                    end
-                                end
-                            end
+                if root then
+                    if AW.Target then
+                        -- pad got filled while walking? pick another one
+                        local ok, cur = pcall(RN.padState, AW.Target.pos, AW.Target.cap)
+                        if ok and typeof(cur) == "number" and cur >= AW.Target.cap then
+                            AW.Target = nil
                         end
                     end
-                elseif AW.Target then
-                    awWalkTo(AW.Target)
+                    if not AW.Target then
+                        AW.Target = awFindTarget()
+                    end
+                    if AW.Target then
+                        awWalkToPos(AW.Target.pos)
+                    end
                 end
             end
         end
     end
 end)
 
-
 -- === AUTO WALK EXPORTS ===
 RN.awSetEnabled = awSetEnabled
 end
 
-do -- SERVER PANEL (moved from S7X Combat - SERVERS tab only)
--- ============================================================
--- SERVER PANEL (moved from S7X Combat - SERVERS tab only)
--- Its own floating frame (same style as Pad Monitor / Quick Bar 1):
---   - SERVER ID
---   - REJOIN / SERVER HOP / LOWEST PING / REFRESH LIST
---   - FRIENDS IN THIS GAME (live)
---   - ACTIVE PUBLIC SERVERS (filter + JOIN, paste JobId + Enter)
--- ============================================================
+do -- SERVER PANEL (own floating frame: server id, rejoin/hop/ping, friends, server list)
 local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 
-local SP_W        = 380   -- V13: widened so the JOIN button + full ping text fit
+local SP_W        = 380
 local SP_HEADER_H = 30
 local SP_MAX_BODY = 360
 local SP_CYAN     = Color3.fromRGB(0, 245, 195)
@@ -2677,7 +2895,7 @@ local function spIcon(parent, name, size, pos, color)
     return im
 end
 
--- // HTTP fetch (S7X: executor request chain + game:HttpGet fallback, roblox.com + roproxy.com)
+-- // HTTP fetch (executor request chain + game:HttpGet fallback)
 local spRequest = (typeof(syn) == "table" and syn.request)
     or (typeof(http) == "table" and http.request)
     or (typeof(fluxus) == "table" and fluxus.request)
@@ -2704,7 +2922,7 @@ local function spHttpJson(url)
     return nil
 end
 
--- // Build the server list (S7X method: current server first, then public servers, sorted)
+-- // Build the server list (current server first, then public servers, sorted)
 local function spFetchServers()
     local list, seen = {}, {}
     local jobId = tostring(game.JobId)
@@ -2826,7 +3044,7 @@ local function spRefreshFriends()
     end)
 end
 
--- // ACTIVE PUBLIC SERVERS rows (S7X list: ID + players + ping + JOIN)
+-- // ACTIVE PUBLIC SERVERS rows
 local function spRenderServers(filterText)
     if not SP.listHolder or not SP.listHolder.Parent then return end
     for _, ch in ipairs(SP.listHolder:GetChildren()) do
@@ -2933,7 +3151,7 @@ local function spRenderServers(filterText)
     end
 end
 
--- // Refresh server list (S7X f37)
+-- // Refresh server list
 local function spRefreshServers(notify)
     if SP.loading then return end
     SP.loading = true
@@ -2949,7 +3167,7 @@ local function spRefreshServers(notify)
     end)
 end
 
--- // Actions (S7X REJOIN / SERVER HOP / LOWEST PING)
+-- // Actions (REJOIN / SERVER HOP / LOWEST PING)
 local function spRejoin()
     Library:Notify("Rejoining current server...", 3, "Server Panel", "refresh-cw")
     pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, tostring(game.JobId), LocalPlayer) end)
@@ -3144,7 +3362,7 @@ local function buildServerPanel()
     chev.Parent = header
     SP.chevron = chev
 
-    -- Scroll body (S7X scrollingFrame6 equivalent, capped height)
+    -- Scroll body (capped height)
     local scroll = Instance.new("ScrollingFrame")
     scroll.Name = "Scroll"
     scroll.Size = UDim2.new(1, -10, 1, -SP_HEADER_H - 4)
@@ -3386,7 +3604,7 @@ end
 -- Build the panel + start live loops (same pattern as Pad Monitor)
 buildServerPanel()
 
--- S7X refreshes the list when the SERVERS tab is opened - do the same on load
+-- Refresh the list once on load
 task.delay(1.5, function()
     if Library._destroyed then return end
     spRefreshServers(false)
@@ -3463,73 +3681,7 @@ local function setSliderEnabled(flag, enabled, lockText)
 end
 
 local function applyGates()
-    setSliderEnabled("MVSD_KillGunBurst",   S.BurstMode, "Enable BURST MODE first")
-    setSliderEnabled("MVSD_KillKnifeBurst", S.BurstMode, "Enable BURST MODE first")
     setSliderEnabled("MVSD_LagBatch",       S.BatchMode, "Enable BATCH MODE first")
-end
-
--- // [9b] ACTION ADAPTER
-local function showAction(cfg)
-    local yes = cfg.ConfirmText or "Apply"
-    local no  = cfg.CancelText or "Revert"
-    local payload = {
-        Title = cfg.Title,
-        Content = cfg.Content, Text = cfg.Content, Message = cfg.Content, Desc = cfg.Content,
-        Icon = cfg.Icon or "alert-triangle",
-        Danger = true,
-        ConfirmText = yes, YesText = yes, OkText = yes,
-        CancelText = no,  NoText = no,
-        OnConfirm = cfg.OnConfirm, OnYes = cfg.OnConfirm, Callback = cfg.OnConfirm,
-        OnCancel = cfg.OnCancel,  OnNo = cfg.OnCancel,
-        RequireConfirm = true,
-    }
-    local targets = {
-        { o = Library, n = "Action" }, { o = Library, n = "ShowAction" },
-        { o = Library, n = "ShowActionConfirm" }, { o = Library, n = "ActionConfirm" },
-        { o = Library, n = "Confirm" }, { o = Window, n = "Action" },
-        { o = Window, n = "ShowAction" }, { o = Window, n = "ShowActionConfirm" },
-        { o = Window, n = "ActionConfirm" }, { o = Window, n = "Confirm" },
-    }
-    for _, t in ipairs(targets) do
-        local fn = t.o and t.o[t.n]
-        if type(fn) == "function" then
-            if pcall(fn, t.o, payload) then return true end
-            if pcall(fn, payload) then return true end
-        end
-    end
-    return false
-end
-
-local lastBurstPrompt = 0
-local function burstGuard(kind, value, flag, apply)
-    apply(value)
-    if value <= 20 then return end
-    if Library._actionOpen or Library._confirmOpen then return end
-    local now = os.clock()
-    if now - lastBurstPrompt < 2 then return end
-    lastBurstPrompt = now
-    local shown = showAction({
-        Title = "High Burst Warning",
-        Content = string.format(
-            "%dx %s burst is above the safe limit (20x).\nThis can cause heavy character delay / rubber-banding and high ping.\n\nApply anyway?",
-            value, kind),
-        Icon = "alert-triangle",
-        ConfirmText = "Apply", CancelText = "Revert",
-        OnConfirm = function()
-            Library:Notify(value .. "x " .. kind .. " burst applied. Watch your ping!", 4, "Kill All", "flame")
-        end,
-        OnCancel = function()
-            apply(20)
-            local el = Library._elements and Library._elements[flag]
-            if el and el.Object and el.Object.Set then
-                pcall(function() el.Object:Set(20) end)
-            end
-            Library:Notify("Reverted to 20x (safe limit).", 3, "Kill All", "shield")
-        end,
-    })
-    if not shown then
-        Library:Notify("Warning: " .. value .. "x " .. kind .. " burst WILL cause character delay!", 5, "Kill All", "alert-triangle")
-    end
 end
 
 -- // [9c] INTERFACE VISIBILITY HELPERS
@@ -3595,73 +3747,68 @@ local tAutoShoot = Main:CreateToggle({Name = "Auto Shoot", Icon = "target", Flag
 
 local tAutoEquipGun = Main:CreateToggle({
     Name = "Auto Equip Gun", Icon = "package", Flag = "MVSD_AutoEquipGun", Default = false,
-    Tooltip = "- Keeps a gun equipped automatically\n- Auto-paused while Kill Knife, Crash All, knife Server Lag is active",
+    Tooltip = "Keeps a gun equipped automatically. Only one Auto Equip (Gun/Knife) can be active at a time.",
     Callback = function(v)
         RN.AutoEquipGun.Enabled = v
         if v then pcall(RN.equip, "gun") end
         Library:Notify(v and "Auto Equip Gun ON." or "Auto Equip Gun OFF.", 3, "Auto Equip", "package")
     end})
 
+local tAutoEquipKnife = Main:CreateToggle({
+    Name = "Auto Equip Knife", Icon = "sword", Flag = "MVSD_AutoEquipKnife", Default = false,
+    Tooltip = "Keeps a knife equipped automatically (great with Kill All Knife). Only one Auto Equip (Gun/Knife) can be active at a time.",
+    Callback = function(v)
+        RN.AutoEquipKnife.Enabled = v
+        if v then pcall(RN.equip, "knife") end
+        Library:Notify(v and "Auto Equip Knife ON." or "Auto Equip Knife OFF.", 3, "Auto Equip", "sword")
+    end})
+
 Main:CreateToggle({Name = "Wall Check", Icon = "shield", Flag = "MVSD_WallCheck", Default = true,
-    Tooltip = "Only shoot enemies you can actually see",
+    Tooltip = "Auto Shoot only: ON = shoot enemies you can actually see. Kill All always targets through walls.",
     Callback = function(v) S.WallCheck = v end})
 Main:CreateSlider({Name = "Auto Shoot Cooldown", Icon = "timer", Min = 0.01, Max = 6, Default = 0.1, Step = 0.05, Flag = "MVSD_AutoShootCooldown",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.AutoShootCooldown = v end})
 
-Main:CreateSection("Kill All (Ultra Fast)")
+Main:CreateSection("Kill All (Auto While Holding)")
 local tKillGun = Main:CreateToggle({Name = "Kill All Gun", Icon = "crosshair", Flag = "MVSD_KillGun", Default = false,
-    Tooltip = "High-speed shooting, pauses Knife kill",
+    Tooltip = "While you HOLD a gun it auto-shoots the nearest enemy - UNLIMITED range, walls ignored. One packet per Cooldown window. Switch away from the gun to stop.",
     Callback = function(v) S.KillGunEnabled = v end})
 local tKillKnife = Main:CreateToggle({Name = "Kill All Knife", Icon = "sword", Flag = "MVSD_KillKnife", Default = false,
-    Tooltip = "High-speed throwing, auto-paused if Kill Gun is ON",
+    Tooltip = "While you HOLD a knife it auto-throws at the nearest enemy - UNLIMITED range, walls ignored (ThrowStart -> real flight time -> ThrowHit). One knife in flight at a time.",
     Callback = function(v) S.KillKnifeEnabled = v end})
 Main:CreateSlider({Name = "Kill Gun Delay", Icon = "timer", Min = 0.01, Max = 0.5, Default = 0.01, Step = 0.01, Flag = "MVSD_KillGunDelay",
-    Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.KillGunDelay = v end})
-Main:CreateSlider({Name = "Kill Knife Delay", Icon = "timer", Min = 0.01, Max = 0.5, Default = 0.01, Step = 0.01, Flag = "MVSD_KillKnifeDelay",
-    Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.KillKnifeDelay = v end})
+    Format = function(v) return string.format("%.2fs", v) end,
+    Tooltip = "Extra floor between kill shots. The gun's Cooldown attribute does the pacing.",
+    Callback = function(v) S.KillGunDelay = v end})
+Main:CreateSlider({Name = "Gun Jitter (Anti-Duplicate)", Icon = "shuffle", Min = 0, Max = 1.5, Default = 0.35, Step = 0.05, Flag = "MVSD_KillGunJitter",
+    Format = function(v) return string.format("%.2f", v) .. " studs" end,
+    Tooltip = "Random offset on every packet's coordinates so the server never sees two identical Vector3s.",
+    Callback = function(v) S.KillGunJitter = v end})
+Main:CreateSlider({Name = "Gun Cooldown Margin", Icon = "clock", Min = 0, Max = 0.25, Default = 0.03, Step = 0.01, Flag = "MVSD_KillGunMargin",
+    Format = function(v) return string.format("%.2fs", v) end,
+    Tooltip = "Extra wait on top of the gun's Cooldown. Lower = faster, raise it if shots get dropped.",
+    Callback = function(v) S.KillGunMargin = v end})
+Main:CreateSlider({Name = "Kill Knife Delay", Icon = "timer", Min = 0.05, Max = 1, Default = 0.15, Step = 0.05, Flag = "MVSD_KillKnifeDelay",
+    Format = function(v) return string.format("%.2fs", v) end,
+    Tooltip = "Re-arm gap between knife throws (flight time is added automatically).",
+    Callback = function(v) S.KillKnifeDelay = v end})
 
-Main:CreateToggle({Name = "Burst Mode", Icon = "layers", Flag = "MVSD_BurstMode", Default = false,
-    Tooltip = "Unlocks the burst sliders below, OFF = 1 hit per tick",
-    Callback = function(v)
-        S.BurstMode = v
-        applyGates()
-        if v then Library:Notify("Burst Mode ON, burst sliders unlocked", 4, "Burst", "layers")
-        else Library:Notify("Burst Mode OFF, burst forced to 1x", 3, "Burst", "shield") end
-    end})
-Main:CreateSlider({Name = "Kill Gun Burst", Icon = "layers", Min = 1, Max = 30, Default = 5, Step = 1, Flag = "MVSD_KillGunBurst",
-    Format = function(v) return tostring(v) .. "x" end,
-    Callback = function(v) burstGuard("Gun", v, "MVSD_KillGunBurst", function(n) S.KillGunBurst = n end) end})
-Main:CreateSlider({Name = "Kill Knife Burst", Icon = "layers", Min = 1, Max = 30, Default = 5, Step = 1, Flag = "MVSD_KillKnifeBurst",
-    Format = function(v) return tostring(v) .. "x" end,
-    Callback = function(v) burstGuard("Knife", v, "MVSD_KillKnifeBurst", function(n) S.KillKnifeBurst = n end) end})
 Main:CreateButton({Name = "Kill All Gun (Once)", Icon = "target",
-    Callback = function() RN.killGunPass() Library:Notify("Kill All Gun burst executed.", 3, "Kill All", "crosshair") end})
-Main:CreateButton({Name = "Kill All Knife (Once)", Icon = "sword",
-    Callback = function() RN.killKnifePass() Library:Notify("Kill All Knife burst executed.", 3, "Kill All", "sword") end})
-
-Main:CreateSection("Kill All Safety (Anti-Cheat Safe)")
-local tKillSafety = Main:CreateToggle({Name = "Kill All Safety (Auto)", Icon = "shield-check", Flag = "MVSD_KillSafety", Default = false,
-    Tooltip = "Round-start killer, anti-cheat safe:\n- Auto-equips a gun but NEVER shoots while waiting\n- Fires INSTANTLY the moment the round starts (no delay - enemies die before they can move)\n- Fires 3 passes with 1 paced bullet per enemy (4v4 = 4 bullets per pass)\n- Stops after that and re-arms for the next round\nPauses Kill All Gun/Knife + Auto Shoot while active.",
-    Callback = function(v)
-        S.KillSafetyEnabled = v
-        Library:Notify(v and "Kill All Safety ARMED - fires instantly when the round starts." or "Kill All Safety OFF.", 4, "Kill Safety", "shield-check")
-    end})
-Main:CreateButton({Name = "Kill All Safety (Manual Shot)", Icon = "target",
-    Tooltip = "Manual version of Safety: exactly ONE anti-cheat safe pass - 1 paced bullet per enemy (4v4 = 4 bullets).",
+    Tooltip = "Fires ONE paced bullet at the nearest enemy right now.",
     Callback = function()
         task.spawn(function()
-            if RN.isKillBusy and RN.isKillBusy() then
-                Library:Notify("A kill pass is still running - wait a moment.", 2, "Kill Safety", "alert-triangle")
-                return
-            end
-            RN.killGunPass(1)
-            Library:Notify("Safety shot done: 1 bullet per enemy.", 3, "Kill Safety", "crosshair")
+            local sent = RN.killGunPass()
+            Library:Notify(sent and "Kill All Gun shot sent." or "No shot - no gun / cooldown still running / no enemy.", 3, "Kill All", sent and "crosshair" or "alert-triangle")
         end)
     end})
-Main:CreateSlider({Name = "Safety Passes Per Round", Icon = "layers", Min = 1, Max = 10, Default = 3, Step = 1, Flag = "MVSD_KillSafetyPasses",
-    Format = function(v) return tostring(v) .. "x per round" end,
-    Tooltip = "How many kill-all passes fire per round (each pass = 1 paced bullet per enemy).",
-    Callback = function(v) S.KillSafetyPasses = v end})
+Main:CreateButton({Name = "Kill All Knife (Once)", Icon = "sword",
+    Tooltip = "Performs ONE real knife throw at the nearest enemy right now.",
+    Callback = function()
+        task.spawn(function()
+            local sent = RN.killKnifePass()
+            Library:Notify(sent and "Knife throw sent." or "No throw - no knife / no enemy.", 3, "Kill All", sent and "sword" or "alert-triangle")
+        end)
+    end})
 
 Main:CreateSection("Kill All Reach (No Distance)")
 Main:CreateToggle({Name = "Ignore Lobby / Pad Filter", Icon = "unlock", Flag = "MVSD_KillLobby", Default = true,
@@ -3670,18 +3817,10 @@ Main:CreateToggle({Name = "Ignore Lobby / Pad Filter", Icon = "unlock", Flag = "
         S.KillIncludeLobby = v
         Library:Notify(v and "Lobby filter OFF - all enemies targeted." or "Lobby filter ON - match only.", 3, "Kill Reach", "unlock")
     end})
-Main:CreateToggle({Name = "No Distance (Spoof Origin)", Icon = "globe", Flag = "MVSD_KillSpoof", Default = true,
-    Tooltip = "Sends the shot origin at the target position so the server distance check always passes",
-    Callback = function(v)
-        S.KillSpoofOrigin = v
-        Library:Notify(v and "No-Distance ON (origin spoofed)" or "No-Distance OFF (real origin).", 3, "Kill Reach", "globe")
-    end})
 Main:CreateSlider({Name = "Kill Max Distance (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 3000, Default = 0, Step = 10, Flag = "MVSD_KillMaxDist",
     Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
+    Tooltip = "0 = unlimited range (default). Kill All ignores walls either way.",
     Callback = function(v) S.KillMaxDist = v end})
-Main:CreateToggle({Name = "Knife Throw Assist", Icon = "send", Flag = "MVSD_KnifeThrow", Default = true,
-    Tooltip = "Fires ThrowStart with a spoofed origin before ThrowHit/Stab so long-range knives register",
-    Callback = function(v) S.KnifeThrowAssist = v end})
 Main:CreateToggle({Name = "Knife Reach Assist (TP)", Icon = "navigation", Flag = "MVSD_KnifeReach", Default = false,
     Tooltip = "Experimental: briefly hops next to the target then returns. Guarantees knife kills at any range",
     Callback = function(v)
@@ -3762,12 +3901,11 @@ Player:CreateToggle({Name = "ESP Team", Icon = "users", Flag = "MVSD_ESPTeam", D
                         end
                 end
         end})
--- V8: ESP Range now 0 = Unlimited, default 0
 Player:CreateSlider({Name = "ESP Range (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 5000, Default = 0, Step = 50, Flag = "MVSD_ESPRange",
     Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
     Callback = function(v) S.ESPRange = v RN.ESP.Range = v end})
 
--- Two-Way Sync for Movement (V9: store originals to prevent double-wrap on re-execution)
+-- Two-Way Sync for Movement (store originals to prevent double-wrap on re-execution)
 if not AimEnv.RN_MOriginals then
     AimEnv.RN_MOriginals = {}
     AimEnv.RN_MOriginals.SetInfJump = M.SetInfJump
@@ -3808,13 +3946,13 @@ local Misc = Window:CreateTab("Misc", "skull")
 
 Misc:CreateSection("Crash All")
 local tCrashAll = Misc:CreateToggle({Name = "Crash All", Icon = "x-circle", Flag = "MVSD_CrashAll", Default = false,
-    Tooltip = "V16 server-check bypass: sends a REAL paced knife sequence per target (ThrowStart -> ThrowHit -> Stab, jittered) instead of the old same-frame flood the server now rate-limits. Pauses Kill All and Auto Shoot.",
+    Tooltip = "Sends a paced real knife sequence per target (ThrowStart -> ThrowHit -> Stab). Pauses Kill All and Auto Shoot.",
     Callback = function(v) S.CrashAllEnabled = v RN.crashReset() end})
 Misc:CreateSlider({Name = "Crash All Delay", Icon = "clock", Min = 0.05, Max = 0.3, Default = 0.1, Step = 0.01, Flag = "MVSD_CrashDelay",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.CrashAllDelay = v end})
 Misc:CreateSlider({Name = "Crash Remote Pace", Icon = "clock", Min = 0.01, Max = 0.15, Default = 0.03, Step = 0.01, Flag = "MVSD_CrashPace",
     Format = function(v) return string.format("%.2fs", v) end,
-    Tooltip = "Pause between each knife remote call. Higher = safer against the new server checks, lower = faster.",
+    Tooltip = "Pause between each remote call. Higher = safer, lower = faster.",
     Callback = function(v) S.CrashAllPace = v end})
 Misc:CreateToggle({Name = "Crash Notifications", Icon = "bell", Flag = "MVSD_CrashNotify", Default = true,
     Tooltip = "Show live notifications: who is being crashed, hit counts, etc.",
@@ -3823,7 +3961,7 @@ Misc:CreateToggle({Name = "Crash Notifications", Icon = "bell", Flag = "MVSD_Cra
         Library:Notify(v and "Crash notifications ON." or "Crash notifications OFF.", 3, "Crash", "bell")
     end})
 Misc:CreateToggle({Name = "Hit ALL Enemies (not just 4)", Icon = "users", Flag = "MVSD_CrashHitAll", Default = true,
-    Tooltip = "ON = hit every enemy in the kill phase. OFF = only hit 4 (older behavior - some enemies escape).",
+    Tooltip = "ON = hit every enemy in the kill phase. OFF = only hit 4.",
     Callback = function(v)
         S.CrashAllHitAll = v
         Library:Notify(v and "Crash All now hits ALL enemies." or "Crash All now hits 4 enemies.", 3, "Crash", "users")
@@ -3885,7 +4023,38 @@ Misc:CreateSlider({Name = "Anti Lag Limit", Icon = "gauge", Min = 5, Max = 9999,
     Format = function(v) return tostring(v) .. "/s" end,
     Callback = function(v) S.AntiLagLimit = v RN.AL.MaxObjectsPerSecond = v end})
 
--- // [10a] SERVER PANEL CONTROLS (from S7X Combat - SERVERS tab)
+-- // [10z] BETA LOCK: Crash All / Server Lag / Anti Lag stay locked (no unlock)
+local RN_BETA_LOCK_TEXT = "Locked because this feature in beta/trial"
+for _, flag in ipairs({
+    "MVSD_CrashAll", "MVSD_CrashDelay", "MVSD_CrashPace", "MVSD_CrashNotify", "MVSD_CrashHitAll",
+    "MVSD_Lag", "MVSD_LagRemote", "MVSD_LagDelay", "MVSD_BatchMode", "MVSD_LagBatch",
+    "MVSD_AntiLag", "MVSD_AntiLagFX", "MVSD_AntiLagSounds", "MVSD_AntiLagConstraints", "MVSD_AntiLagHeavy", "MVSD_AntiLagLimit",
+}) do
+    pcall(setSliderEnabled, flag, false, RN_BETA_LOCK_TEXT)
+end
+
+-- keep the locked engines force-disabled (saved configs can not re-enable them)
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if Library._destroyed then return end
+        if S.CrashAllEnabled then
+            S.CrashAllEnabled = false
+            pcall(function() RN.crashReset() end)
+        end
+        if S.LagEnabled then S.LagEnabled = false end
+        if S.BatchMode then
+            S.BatchMode = false
+            pcall(applyGates)
+        end
+        if S.AntiLagEnabled then
+            S.AntiLagEnabled = false
+            if RN.AL then RN.AL.Enabled = false end
+        end
+    end
+end)
+
+-- // [10a] SERVER PANEL CONTROLS
 Misc:CreateSection("Server Panel")
 local tServerPanel = Misc:CreateToggle({
     Name = "Show Server Panel", Icon = "server", Flag = "RN_ServerPanelVis", Default = true,
@@ -3993,12 +4162,12 @@ Duel:CreateButton({Name = "Go To Empty Pad 4v4", Icon = "navigation",
     Callback = function() task.spawn(RN.gotoPadSmart, "4v4") end})
 Duel:CreateToggle({
     Name = "Auto Walk to Duel Pads", Icon = "navigation", Flag = "MVSD_AutoWalkPads", Default = false,
-    Tooltip = "Automatically walks (noclip, speed 35) to a duel pad that needs 1 more player, then waits there. Re-queues automatically after every duel.",
+    Tooltip = "Walks (noclip, speed 35) to a duel pad that needs 1 more player, then waits there. Uses the NEW lobby duels rings (Lobby.DuelRingsGroup).",
     Callback = function(v) RN.awSetEnabled(v) end})
 Duel:CreateButton({Name = "Stop Walking", Icon = "x-circle",
     Callback = function() RN.RN_Walk.cancel = true Library:Notify("Walk cancelled", 2, "Duel", "x-circle") end})
 
--- // [10c] MODIFICATION TAB (gun + ability cooldown sliders, from Rivo Hub)
+-- // [10c] MODIFICATION TAB (gun + ability cooldown sliders)
 local Mod = Window:CreateTab("Modification", "zap")
 
 Mod:CreateSection("Gun")
@@ -4006,10 +4175,10 @@ Mod:CreateSlider({
     Name = "Gun Cooldown", Icon = "timer", Flag = "MVSD_Mod_GunCD",
     Min = 0, Max = 5, Default = 2.50, Step = 0.01,
     Format = function(v) return string.format("%.2fs", v) end,
-    Tooltip = "PENDING until Execute: set the slider, then press Execute Gun Cooldown.\n0.00 = no cooldown (Remove Gun Cooldown).",
+    Tooltip = "PENDING until Execute: set the slider, then press Execute Gun Cooldown. 0.00 = no cooldown.",
     Callback = function(v) RN.modSetGunCD(v) end})
 Mod:CreateButton({Name = "Execute Gun Cooldown", Icon = "zap",
-    Tooltip = "Runs the Gun Cooldown slider value NOW on every gun you currently have.",
+    Tooltip = "Applies the slider value to every gun, then briefly re-equips the held gun so it applies instantly.",
     Callback = function()
         local n = RN.modApplyGunCD()
         Library:Notify(string.format("Gun Cooldown executed: %.2fs (%d gun%s)", RN.MOD.GunCD or 0, n, n == 1 and "" or "s"), 3, "Modification", "zap")
@@ -4023,7 +4192,7 @@ Mod:CreateSlider({
     Tooltip = "PENDING until Execute: set the slider, then press Execute Dash Cooldown.\n0.00 = no cooldown.",
     Callback = function(v) RN.modSetAbility("DashCooldown", v) end})
 Mod:CreateButton({Name = "Execute Dash Cooldown", Icon = "zap",
-    Tooltip = "Runs the Dash Cooldown slider value NOW.",
+    Tooltip = "Applies the slider value now.",
     Callback = function() RN.modExecAbility("DashCooldown", "Dash") end})
 Mod:CreateSlider({
     Name = "Sprint Cooldown", Icon = "timer", Flag = "MVSD_Mod_SprintCD",
@@ -4032,7 +4201,7 @@ Mod:CreateSlider({
     Tooltip = "PENDING until Execute: set the slider, then press Execute Sprint Cooldown.\n0.00 = no cooldown.",
     Callback = function(v) RN.modSetAbility("SprintCooldown", v) end})
 Mod:CreateButton({Name = "Execute Sprint Cooldown", Icon = "zap",
-    Tooltip = "Runs the Sprint Cooldown slider value NOW.",
+    Tooltip = "Applies the slider value now.",
     Callback = function() RN.modExecAbility("SprintCooldown", "Sprint") end})
 Mod:CreateSlider({
     Name = "Shroud Cooldown", Icon = "timer", Flag = "MVSD_Mod_ShroudCD",
@@ -4041,7 +4210,7 @@ Mod:CreateSlider({
     Tooltip = "PENDING until Execute: set the slider, then press Execute Shroud Cooldown.\n0.00 = no cooldown.",
     Callback = function(v) RN.modSetAbility("ShroudCooldown", v) end})
 Mod:CreateButton({Name = "Execute Shroud Cooldown", Icon = "zap",
-    Tooltip = "Runs the Shroud Cooldown slider value NOW.",
+    Tooltip = "Applies the slider value now.",
     Callback = function() RN.modExecAbility("ShroudCooldown", "Shroud") end})
 Mod:CreateSlider({
     Name = "Soul Reaper Cooldown", Icon = "timer", Flag = "MVSD_Mod_SoulReapCD",
@@ -4050,70 +4219,49 @@ Mod:CreateSlider({
     Tooltip = "PENDING until Execute: set the slider, then press Execute Soul Reaper Cooldown.\n0.00 = no delay.",
     Callback = function(v) RN.modSetAbility("SoulReapCombatDelay", v) end})
 Mod:CreateButton({Name = "Execute Soul Reaper Cooldown", Icon = "zap",
-    Tooltip = "Runs the Soul Reaper Cooldown slider value NOW.",
+    Tooltip = "Applies the slider value now.",
     Callback = function() RN.modExecAbility("SoulReapCombatDelay", "Soul Reaper") end})
 
--- // [10d] GUIDE TAB (V8 NEW)
--- All info paragraphs organized neatly by section
+-- // [10d] GUIDE TAB
 local Guide = Window:CreateTab("Guide", "book-open")
 
 Guide:CreateSection("Auto Shoot")
 Guide:CreateParagraph({Title = "Auto Shoot", Icon = "target",
-    Content = "Automatically shoots the nearest enemy while you hold a gun.\nWall Check: ON = only shoot enemies you can actually see (no wallbangs).\nCooldown: delay between each auto-shot. Lower = faster, higher = less lag."})
-Guide:CreateParagraph({Title = "Auto Equip Gun", Icon = "package",
-    Content = "Keeps a gun equipped automatically.\nAuto-paused while Kill Knife, Crash All, or knife Server Lag is active.\nUseful so you don't accidentally hold a knife when you need to shoot."})
+    Content = "Auto-shoots the nearest enemy while you hold a gun.\nWall Check: ON = only shoot enemies in sight (Kill All ignores walls).\nPacing follows the gun's Cooldown attribute."})
+Guide:CreateParagraph({Title = "Auto Equip / Auto Equip (Click)", Icon = "package",
+    Content = "Auto Equip: keeps a gun (or knife) held automatically - only one at a time.\nAuto Equip Gun (Click) and Auto Equip Knife (Click) are 2 buttons: click the weapon's own slot in your inventory to equip it (gun slot = gun, knife slot = knife). Also works during the 5s prep freeze - the weapon is put back when the game strips it. Reacts only to your own clicks."})
 
 Guide:CreateSection("Kill All")
-Guide:CreateParagraph({Title = "Kill All Safety (V16)", Icon = "shield-check",
-    Content = "Anti-cheat safe round killer with 2 modes:\n\nTOGGLE (auto): armed = auto-equips a gun but NEVER shoots. When the round starts (match opponents appear) it waits 5s (the game's pre-round delay), then fires 3 passes with 1 paced bullet per enemy (4v4 = 4 bullets per pass), stops, and re-arms for the next round.\n\nBUTTON (manual): the same thing but fired by you - exactly 1 pass, 1 bullet per enemy.\n\nSliders: Safety Start Delay (wait after round start) and Safety Passes Per Round.\nEvery shot is paced using the gun's own Cooldown so the new server checks keep passing."})
 Guide:CreateParagraph({Title = "Kill All Gun / Knife", Icon = "crosshair",
-    Content = "Kill All Gun: paced shooting of all valid enemies. Pauses Knife kill when active.\nKill All Knife: paced throwing. Auto-paused if Kill Gun is ON.\n\nV16 anti-cheat pacing: bullets are sent one by one (gun Cooldown + small jitter) instead of a same-frame burst, and two passes can never overlap - this fixes 'works for a moment, then can't shoot / no bullets'.\n\nDelay: time between each kill pass.\nBurst Mode: unlocks burst sliders. OFF = 1 hit per tick.\nKill Gun/Knife Burst: how many hits to send per pass (requires Burst Mode ON).\n\nWarning: bursts are now paced, so Burst 10 = 10 paced shots per enemy per pass."})
+    Content = "Both only fire while you HOLD the weapon.\nKILL ALL GUN: auto-shoots the nearest enemy, one packet per Cooldown window (real origin, jittered coordinates).\nKILL ALL KNIFE: real throw protocol - ThrowStart -> real flight time -> ThrowHit.\nUNLIMITED RANGE: walls and distance are ignored - the nearest enemy anywhere on the map is always targeted.\n(Once) buttons fire a single paced shot/throw on demand."})
 Guide:CreateParagraph({Title = "Kill All Reach", Icon = "globe",
-    Content = "Ignore Lobby / Pad Filter: ON = enemies in lobby or near pads are STILL targeted.\nNo Distance (Spoof Origin): sends the shot origin at the target position so the server distance check always passes.\nKill Max Distance: 0 = UNLIMITED.\nKnife Throw Assist: fires ThrowStart with spoofed origin before ThrowHit/Stab so long-range knives register.\nKnife Reach Assist (TP): briefly hops next to target then returns. Guarantees knife kills at any range.\nAllow Same Team: ON = also hits players on your own team (use with care)."})
+    Content = "Ignore Lobby / Pad Filter: ON = lobby/pad enemies are still targeted.\nKill Max Distance: 0 = UNLIMITED.\nKnife Reach Assist (TP): hops next to the target, registers the hit at point-blank, then returns.\nAllow Same Team: ON = also hits your own team."})
 
 Guide:CreateSection("Player / Movement")
-Guide:CreateParagraph({Title = "Movement", Icon = "activity",
-    Content = "Movement: toggle to enable custom walk speed.\nWalk Speed: 16 = default, higher = faster.\nMovement Mode:\n- Normal: standard Roblox movement\n- CFrame: teleport-based movement (faster, can bypass some anti-cheat)\n- SafeWalk: safer variant"})
-Guide:CreateParagraph({Title = "Jump", Icon = "chevron-up",
-    Content = "Infinite Jump: jump as many times as you want (even mid-air).\nJump Power: toggle to enable custom jump height.\nJump Power Value: 50 = default, higher = jump higher."})
-Guide:CreateParagraph({Title = "Auto Unanchor", Icon = "unlock",
-    Content = "Keeps your character unanchored and removes freeze constraints.\nLets you move during the 5s pre-round countdown.\nAlso removes BodyPosition / BodyGyro / AlignPosition / AlignOrientation from your root."})
-Guide:CreateParagraph({Title = "Anti AFK", Icon = "timer",
-    Content = "Resets the idle timer periodically so the 20-minute AFK kick never triggers.\nKeep ON while idling in lobby or farming."})
-Guide:CreateParagraph({Title = "ESP (V8 Match-Only Fix)", Icon = "eye",
-    Content = "V8 FIX: ESP now ONLY shows players in YOUR current match.\n\nHow it works:\n- ESP activates only when you are in a match (not in lobby)\n- ESP only shows players on the OPPOSITE team (your match opponents)\n- Lobby players, same-team players, and players in other matches are ALL filtered out\n- ESP objects persist across respawns (stored in a dedicated folder)\n\nESP Range: 0 = UNLIMITED (shows match opponents at any distance)\nESP Names: show player name above their head\nESP Distance: show distance in studs"})
+Guide:CreateParagraph({Title = "Movement & Jump", Icon = "activity",
+    Content = "Movement: custom walk speed (16 = default). Mode: Normal / CFrame / SafeWalk.\nInfinite Jump: jump mid-air.\nJump Power: custom jump height (50 = default)."})
+Guide:CreateParagraph({Title = "Auto Unanchor / Anti AFK", Icon = "unlock",
+    Content = "Auto Unanchor: unanchors your character and removes freeze constraints (move during the 5s prep freeze).\nAnti AFK: prevents the 20-minute idle kick."})
+Guide:CreateParagraph({Title = "ESP", Icon = "eye",
+    Content = "Only shows players in YOUR match: enemies red, teammates blue.\nRange 0 = unlimited. Names / Distance labels optional."})
 
-Guide:CreateSection("Misc - Crash All")
-Guide:CreateParagraph({Title = "Crash All (V16 Bypass)", Icon = "flame",
-    Content = "The game update now rate-limits same-frame remote floods, so the old 105x ThrowStart spam got dropped completely and Crash All did nothing.\n\nV16 method: for every enemy it sends a REAL knife sequence, paced and slightly jittered:\n- ThrowStart (one actual throw toward the target)\n- short wait while the knife is in flight server-side\n- ThrowHit + Stab (hits only for targets we threw at)\n- repeats every cycle (Crash All Delay)\n\nCrash Remote Pace: pause between each remote call - raise it if hits stop registering.\nVelocity zeroed on each enemy root to freeze them mid-air.\nCrash Notifications + Hit ALL Enemies work like before.\n\nPauses Kill All and Auto Shoot while active."})
-
-Guide:CreateSection("Misc - Server Lag")
-Guide:CreateParagraph({Title = "Server Lag", Icon = "wifi",
-    Content = "Spams a selected remote to lag the server.\nSelect Remote: ThrowHit, ThrowStart, ShootGun, or Stab.\nCooldown Send: delay between each spam tick.\nBatch Mode: unlocks How Much Send. OFF = 1 remote per tick.\nHow Much Send: how many remotes to send per tick (requires Batch Mode ON).\n\nWarning: Above 100x causes heavy character delay. Do not stack high Batch with high Burst Mode."})
-
-Guide:CreateSection("Misc - Anti Lag")
-Guide:CreateParagraph({Title = "Anti Lag", Icon = "shield",
-    Content = "Removes lag-causing objects from the workspace.\n\nWhat it removes:\n- Gun-shot VFX (particles, trails, beams, fire, smoke)\n- Gun sounds (muzzle, hitmark)\n- Blood splats / decals / textures\n- BodyMovers + Constraints (BodyPosition, AlignPosition, etc.)\n- Heavy unanchored debris with no owner\n- Ragdoll / gib / wound / gore parts\n\nToggles:\n- Remove Gun FX: destroy particle/trail/beam effects\n- Mute Spam Sounds: stop and destroy spam sounds\n- Remove BodyMovers / Constraints: destroy physics lag sources\n- Remove Heavy Debris: destroy unanchored debris parts\n- Anti Lag Limit: max objects to destroy per second (prevents lag from cleanup itself)\n\nCan be toggled via keybind (K) - see the Keybind tab."})
+Guide:CreateSection("Misc")
+Guide:CreateParagraph({Title = "Locked Features", Icon = "lock",
+    Content = "Crash All, Server Lag and Anti Lag are locked: Locked because this feature in beta/trial."})
+Guide:CreateParagraph({Title = "Server Panel", Icon = "server",
+    Content = "Floating panel: Server ID, Rejoin, Server Hop, Lowest Ping, Friends in this game, public server list with JOIN."})
 
 Guide:CreateSection("Auto Farm")
-Guide:CreateParagraph({Title = "Pad Monitor Panel", Icon = "grid",
-    Content = "A floating panel that shows live pad occupancy for 1v1, 2v2, 3v3, 4v4 duels.\n\nColors:\n- GREEN = Empty pad\n- YELLOW = In use (partially filled)\n- RED = Full\n\nUse << PREV and NEXT >> buttons to switch between pages (1v1/2v2 on page 1, 3v3/4v4 on page 2).\nThe panel is draggable - click and drag the header to move it."})
-Guide:CreateParagraph({Title = "Auto Farm Loop 1v1 (2 Accounts)", Icon = "refresh-cw",
-    Content = "Automatically teleports to a 1v1 pad and waits for an opponent.\n\nHow to farm with 2 accounts:\n- Account 1: Enable Section 1 Left (or Section 2 Left)\n- Account 2: Enable Section 1 Right (or Section 2 Right)\n- Both accounts will teleport to the same section and duel each other automatically\n\nThe loop pauses while you are in a duel and resumes when you return to lobby.\nSkip If Pad Occupied: waits if somebody else is on your pad.\nLoop Check Interval: how often to check if you need to teleport (lower = faster response)."})
-Guide:CreateParagraph({Title = "Auto Walk to Duel Pads", Icon = "navigation",
-    Content = "Automatically walks to a duel pad that needs exactly 1 more player.\n\nWalk style: noclip + speed 35, jumps when stuck.\nOnce you are on the pad it waits there. When the duel starts the walker pauses, and after the duel it queues again automatically.\n\nTurn the toggle OFF to stop early - collision and walk speed are restored."})
+Guide:CreateParagraph({Title = "Pad Monitor & Farm Loop", Icon = "grid",
+    Content = "Pad Monitor: live pad occupancy for 1v1-4v4 (green empty / yellow in use / red full), draggable.\nFarm Loop 1v1: enable LEFT on account 1 and RIGHT on account 2 (same section) - both teleport to the pad and duel automatically.\nGo To Empty Pad and Auto Walk use the NEW lobby duels rings (Lobby.DuelRingsGroup). Auto Walk noclip-walks to a pad that needs 1 more player."})
 
 Guide:CreateSection("Modification")
 Guide:CreateParagraph({Title = "Gun & Abilities Cooldown", Icon = "zap",
-    Content = "Sliders are PENDING: moving a slider alone does NOTHING.\nFlow: set the slider -> press its EXECUTE button -> the value takes effect.\nExecute Gun Cooldown: applies the cooldown to every gun you hold.\nExecute Dash / Sprint / Shroud / Soul Reaper: writes the value straight into AbilityConfig (join a match first).\nThe last EXECUTED value keeps covering guns / abilities you RN.equip later.\nChanging a slider again after Execute stays PENDING until you press Execute again.\nEverything is restored to normal when the script is destroyed."})
-
-Guide:CreateSection("Emergency")
-Guide:CreateParagraph({Title = "Unstuck Round (V15)", Icon = "life-buoy",
-    Content = "Fixes the frozen state after very long sessions (can't shoot, can't hold gun/knife, can't move, match HUD stuck after the round ended, players from another match visible).\n\nIt turns every combat feature off and resets your character - the server then respawns you with a clean state, no rejoin needed in most cases.\nIf the freeze persists, use REJOIN in the Server Panel."})
+    Content = "Sliders are PENDING: set value -> press its Execute button.\nExecute Gun Cooldown also re-equips the held gun so the value applies instantly (1.5s, 0.0s, anything).\nAbility executes write into AbilityConfig (join a match first).\nEverything is restored when the script is destroyed."})
 
 Guide:CreateSection("Keybinds")
 Guide:CreateParagraph({Title = "Keybind Reference", Icon = "key",
-    Content = "Combat:\n- G = Kill All Gun toggle\n- H = Kill All Knife toggle\n- T = Crash All toggle\n- Y = Auto Shoot toggle\n- V = Auto Equip Gun toggle\n- U = Auto Unanchor toggle\n\nAnti Lag:\n- K = Anti Lag toggle\n\nFarm:\n- F3 = Farm Section 1 Left\n- F4 = Farm Section 1 Right\n- F5 = Farm Section 2 Left\n- F7 = Farm Section 2 Right\n\nInterface:\n- RightShift = Toggle whole UI\n- RightControl = Hide/Show Interface"})
+    Content = "Combat:\n- G = Kill All Gun\n- H = Kill All Knife\n- Y = Auto Shoot\n- V = Auto Equip Gun\n- B = Auto Equip Knife\n- U = Auto Unanchor\n\nFarm: F3/F4 = Section 1 Left/Right, F5/F7 = Section 2 Left/Right\n\nInterface:\n- RightShift = Toggle UI\n- RightControl = Hide/Show Interface"})
 
 -- // [11] KEYBIND TAB
 local function bindNotify(label, state, icon)
@@ -4137,12 +4285,6 @@ Binds:CreateKeybind({Name = "Kill All Knife", Icon = "sword", Flag = "Bind_KillK
         tKillKnife:Set(not S.KillKnifeEnabled)
         bindNotify("Kill All Knife", S.KillKnifeEnabled, "sword")
     end})
-Binds:CreateKeybind({Name = "Crash All", Icon = "x-circle", Flag = "Bind_CrashAll",
-    CurrentKeybind = Enum.KeyCode.T, Tooltip = "Toggle Crash All ON/OFF",
-    Callback = function()
-        tCrashAll:Set(not S.CrashAllEnabled)
-        bindNotify("Crash All", S.CrashAllEnabled, "flame")
-    end})
 Binds:CreateKeybind({Name = "Auto Shoot", Icon = "target", Flag = "Bind_AutoShoot",
     CurrentKeybind = Enum.KeyCode.Y, Tooltip = "Toggle Auto Shoot ON/OFF",
     Callback = function()
@@ -4157,22 +4299,20 @@ Binds:CreateKeybind({Name = "Auto Equip Gun", Icon = "package", Flag = "Bind_Aut
             bindNotify("Auto Equip Gun", RN.AutoEquipGun.Enabled, "package")
         end
     end})
+Binds:CreateKeybind({Name = "Auto Equip Knife", Icon = "sword", Flag = "Bind_AutoEquipKnife",
+    CurrentKeybind = Enum.KeyCode.B, Tooltip = "Toggle Auto Equip Knife ON/OFF",
+    Callback = function()
+        if tAutoEquipKnife then
+            tAutoEquipKnife:Set(not RN.AutoEquipKnife.Enabled)
+            bindNotify("Auto Equip Knife", RN.AutoEquipKnife.Enabled, "sword")
+        end
+    end})
 Binds:CreateKeybind({Name = "Auto Unanchor", Icon = "unlock", Flag = "Bind_Unanchor",
     CurrentKeybind = Enum.KeyCode.U, Tooltip = "Toggle Auto Unanchor Character ON/OFF",
     Callback = function()
         if tUnanchor then
             tUnanchor:Set(not S.AutoUnanchor)
             bindNotify("Auto Unanchor", S.AutoUnanchor, "unlock")
-        end
-    end})
-
-Binds:CreateSection("Anti Lag Bind")
-Binds:CreateKeybind({Name = "Anti Lag Toggle", Icon = "shield", Flag = "Bind_AntiLag",
-    CurrentKeybind = Enum.KeyCode.K, Tooltip = "Toggle Anti Lag ON/OFF instantly",
-    Callback = function()
-        if tAntiLag then
-            tAntiLag:Set(not S.AntiLagEnabled)
-            bindNotify("Anti Lag", S.AntiLagEnabled, "shield")
         end
     end})
 
@@ -4236,49 +4376,6 @@ Binds:CreateToggle({Name = "Show Server Panel", Icon = "server", Flag = "RN_Show
         if tServerPanel then pcall(function() tServerPanel:Set(v) end) end
     end})
 
--- // [10e] EMERGENCY UNSTUCK (V15)
--- Fixes the frozen state after long sessions: can't shoot / hold gun or
--- knife, can't move, match HUD stuck after the round ended, or players
--- from another match becoming visible. Turns every combat feature off
--- and resets the character so the server respawns us cleanly - no
--- rejoin needed in most cases.
-Main:CreateSection("Emergency / Unstuck")
-local function emergencyUnstuck()
-    -- 1) every combat feature OFF through its UI toggle (callbacks run too)
-    local offs = { tAutoShoot, tKillGun, tKillKnife, tKillSafety, tCrashAll, tAutoEquipGun, tUnanchor, tAntiLag, tLag }
-    for _, t in ipairs(offs) do
-        if t and t.Set then pcall(function() t:Set(false) end) end
-    end
-    -- direct flags as a safety net
-    S.AutoShootEnabled = false
-    S.KillGunEnabled = false
-    S.KillKnifeEnabled = false
-    S.KillSafetyEnabled = false
-    S.CrashAllEnabled = false
-    S.LagEnabled = false
-    S.AutoUnanchor = false
-    pcall(function() RN.crashReset() end)
-    if RN.AutoEquipGun then RN.AutoEquipGun.Enabled = false end
-    pcall(function() RN.awSetEnabled(false) end)
-    pcall(function() RN.stopAllFarm() end)
-    -- 2) clear leftover visuals
-    pcall(function() RN.clearTracers() end)
-    -- 3) reset the character -> the server respawns us with clean state
-    Library:Notify("Emergency reset sent - wait ~3s for respawn.", 5, "Unstuck", "life-buoy")
-    local char = LocalPlayer.Character
-    if char then
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Dead) end) end
-        task.wait(0.25)
-        char = LocalPlayer.Character
-        if char then pcall(function() char:BreakJoints() end) end
-    end
-    Library:Notify("Still frozen? Use REJOIN in the Server Panel.", 7, "Unstuck", "alert-triangle")
-end
-Main:CreateButton({Name = "Unstuck Round (Fix Frozen Character)", Icon = "life-buoy",
-    Tooltip = "Fixes the freeze that can appear after long sessions:\ncan't shoot / hold gun or knife, can't move, match HUD stuck after the round ended, or players from another match becoming visible.\n\nTurns every combat feature OFF and resets your character so the server respawns you cleanly.\nIf it does not help, REJOIN from the Server Panel.",
-    Callback = function() task.spawn(emergencyUnstuck) end})
-
 setKeybindList(not IS_MOBILE)
 setQuickBar(not IS_MOBILE)
 setNetStats(not IS_MOBILE)
@@ -4297,12 +4394,14 @@ if Window._extraCleanups then
         RN.stopAllFarm()
         S.KillGunEnabled = false
         S.KillKnifeEnabled = false
-        S.KillSafetyEnabled = false
         S.KnifeReachAssist = false
         S.CrashAllEnabled = false
         S.LagEnabled = false
         RN.ESP.Enabled = false
         RN.AutoEquipGun.Enabled = false
+        RN.AutoEquipKnife.Enabled = false
+        if RN.ClickEquipGun then RN.ClickEquipGun.Enabled = false end
+        if RN.ClickEquipKnife then RN.ClickEquipKnife.Enabled = false end
         RN.awSetEnabled(false)
         RN.modRestoreAll()
         RN.espClearAll()
@@ -4344,6 +4443,3 @@ task.spawn(function()
 end)
 
 Library:Notify("Thank you for using this script!", 6, "Ro-Netrium", "flame")
-
-task.wait(1)
-loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/fJoKiecq-LOCALRNET/refs/heads/main/7gTbA5Yy-Silent%20aim.lua"))()
