@@ -1,8 +1,9 @@
 --[[
     ============================================================
     Powered by: Zaycapcay & Exterminate0
-    V21: Lock text "Locked because this feature in beta/trial",
-    Auto Equip Gun (Click) + Auto Equip Knife (Click) = 2 buttons.
+    V22: Kill All Gun + Knife COMBINED - one toggle alternates
+    gun shot -> knife throw -> gun shot (repeat forever), walls ignored.
+    Click Equip Gun/Knife removed.
     ============================================================
 ]]
 
@@ -82,7 +83,8 @@ local S = {
 
     AutoUnanchor = false,
 
-    KillGunDelay = 0.01, KillKnifeDelay = 0.15,   -- knife delay = re-arm gap between throws
+    KillComboEnabled = false,
+    KillGunDelay = 0.01, KillKnifeDelay = 0.15,   -- combo: gun pace floor / knife re-arm gap
 
     -- SMART RATE: packet rhythm follows the weapon's real cooldown
     KillGunJitter = 0.35,          -- micro-jitter on every packet (anti-duplicate)
@@ -304,7 +306,7 @@ local function heldGun()
     return nil
 end
 
--- Is the KNIFE currently held? Kill All Knife only throws while held.
+-- Is the KNIFE currently held? The Kill All combo's knife phase throws while held.
 local function heldKnife()
     local char = LocalPlayer.Character
     local held = char and char:FindFirstChildOfClass("Tool")
@@ -321,7 +323,7 @@ task.spawn(function()
         task.wait(AutoEquipGun.Interval)
         if Library._destroyed then return end
         if AutoEquipGun.Enabled and not AutoEquipKnife.Enabled then
-            local knifeBusy = S.KillKnifeEnabled or S.CrashAllEnabled
+            local knifeBusy = S.KillComboEnabled or S.CrashAllEnabled
                 or (S.LagEnabled and S.LagRemote ~= "ShootGun")
             if not knifeBusy and not heldGun() then
                 pcall(equip, "gun")
@@ -335,7 +337,7 @@ task.spawn(function()
         task.wait(AutoEquipKnife.Interval)
         if Library._destroyed then return end
         if AutoEquipKnife.Enabled and not AutoEquipGun.Enabled then
-            local gunBusy = S.KillGunEnabled or S.AutoShootEnabled
+            local gunBusy = S.KillComboEnabled or S.AutoShootEnabled
                 or (S.LagEnabled and S.LagRemote == "ShootGun")
             if not gunBusy and not heldKnife() then
                 pcall(equip, "knife")
@@ -343,163 +345,6 @@ task.spawn(function()
         end
     end
 end)
-
--- // [3e] AUTO EQUIP (CLICK) - GUN & KNIFE (inventory slots)
--- TWO independent buttons: Auto Equip Gun (Click) + Auto Equip Knife (Click).
--- Click the weapon's own slot in your inventory to equip it (empty hands only -
--- the game handles clicks while you already hold something). Each button also
--- puts ITS weapon back when the game strips it, so it keeps working during the
--- 5s prep freeze. Gun button only reacts to gun slots, knife button only to
--- knife slots, so both can be ON at the same time.
-local ClickEquipGun = { Enabled = false, LastStrip = 0, LastClick = 0 }
-local ClickEquipKnife = { Enabled = false, LastStrip = 0, LastClick = 0 }
-RN.ClickEquipGun = ClickEquipGun
-RN.ClickEquipKnife = ClickEquipKnife
-
-local function ceWatchCharacter(char)
-    if not char then return end
-    trackConn(char.ChildRemoved:Connect(function(child)
-        if not child:IsA("Tool") then return end
-        -- only the button whose weapon was stripped reacts (gun OR knife)
-        local mode = nil
-        if ClickEquipGun.Enabled and isGun(child) then mode = "gun" end
-        if ClickEquipKnife.Enabled and isKnife(child) then mode = "knife" end
-        if not mode then return end
-        local state = (mode == "gun") and ClickEquipGun or ClickEquipKnife
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if not (hum and hum.Health > 0 and char.Parent) then return end
-        if os.clock() - state.LastStrip < 0.15 then return end
-        state.LastStrip = os.clock()
-        task.defer(function()
-            if not state.Enabled or not child.Parent then return end
-            local h = char:FindFirstChildOfClass("Humanoid")
-            if h and h.Health > 0 and not char:FindFirstChildOfClass("Tool") then
-                pcall(function() h:EquipTool(child) end)
-            end
-        end)
-    end))
-end
-
-ceWatchCharacter(LocalPlayer.Character)
-trackConn(LocalPlayer.CharacterAdded:Connect(function(char)
-    task.wait(0.5)
-    if not Library._destroyed then ceWatchCharacter(char) end
-end))
-
--- slot number from a clicked hotbar element: number label inside it, numeric
--- name, or left-to-right order among sibling buttons
-local function ceSlotIndex(btn)
-    local byName = tonumber(tostring(btn.Name or ""):match("^%s*(%d+)%s*$"))
-    if byName then return byName end
-    for _, c in ipairs(btn:GetDescendants()) do
-        if c:IsA("TextLabel") or c:IsA("TextButton") or c:IsA("TextBox") then
-            local n = tonumber(tostring(c.Text or ""):match("^%s*(%d+)%s*$"))
-            if n and n >= 1 and n <= 9 then return n end
-        end
-    end
-    local parent = btn.Parent
-    if parent then
-        local sibs = {}
-        for _, c in ipairs(parent:GetChildren()) do
-            if c:IsA("GuiButton") then sibs[#sibs + 1] = c end
-        end
-        if #sibs >= 2 then
-            table.sort(sibs, function(a, b)
-                return a.AbsolutePosition.X < b.AbsolutePosition.X
-            end)
-            for i, b in ipairs(sibs) do
-                if b == btn then return i end
-            end
-        end
-    end
-    return nil
-end
-
-local function ceGuiObjectsAt(x, y)
-    local list = nil
-    local pg = LocalPlayer:FindFirstChild("PlayerGui")
-    if pg then pcall(function() list = pg:GetGuiObjectsAtPosition(x, y) end) end
-    if list and #list > 0 then return list end
-    -- Roblox default backpack lives in CoreGui (executor builds only)
-    pcall(function() list = game:GetService("CoreGui"):GetGuiObjectsAtPosition(x, y) end)
-    if list and #list > 0 then return list end
-    return nil
-end
-
-local function ceOwnScreenGui(sg)
-    if not sg then return false end
-    if Window and Window._gui and sg == Window._gui then return true end
-    if RN.PadMon and RN.PadMon.ownGui and sg == RN.PadMon.ownGui then return true end
-    if RN.SP and RN.SP.ownGui and sg == RN.SP.ownGui then return true end
-    return false
-end
-
--- Equip the tool in `slot` - only if it matches the button's weapon type
--- ("gun" or "knife"). The other weapon's slots are ignored.
-local function ceEquipSlot(slot, mode)
-    local bp = LocalPlayer:FindFirstChild("Backpack")
-    if not bp then return false end
-    local tools = {}
-    for _, t in ipairs(bp:GetChildren()) do
-        if t:IsA("Tool") then tools[#tools + 1] = t end
-    end
-    local tool = tools[slot]
-    if not tool then return false end
-    if mode == "gun" and not isGun(tool) then return false end
-    if mode == "knife" and not isKnife(tool) then return false end
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not (hum and hum.Health > 0) then return false end
-    local ok = pcall(function() hum:EquipTool(tool) end)
-    if ok then
-        local tag = (mode == "gun") and "Click Equip Gun" or "Click Equip Knife"
-        Library:Notify("Equipped: " .. tool.Name, 2, tag, "mouse-pointer-click")
-    end
-    return ok
-end
-
-trackConn(UserInputService.InputBegan:Connect(function(input)
-    if not (ClickEquipGun.Enabled or ClickEquipKnife.Enabled) then return end
-    local t = input.UserInputType
-    if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
-    local now = os.clock()
-    local state = ClickEquipGun.Enabled and ClickEquipGun or ClickEquipKnife
-    if now - state.LastClick < 0.25 then return end
-    state.LastClick = now
-    task.defer(function()
-        local gunOn = ClickEquipGun.Enabled
-        local knifeOn = ClickEquipKnife.Enabled
-        if not (gunOn or knifeOn) then return end
-        -- only act with empty hands; while a tool is held the game handles clicks
-        local char = LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if not (hum and hum.Health > 0 and char) then return end
-        if char:FindFirstChildOfClass("Tool") then return end
-        local pos = UserInputService:GetMouseLocation()
-        local inset = GuiService:GetGuiInset()
-        local objs = ceGuiObjectsAt(pos.X - inset.X, pos.Y - inset.Y)
-            or ceGuiObjectsAt(pos.X, pos.Y)
-        if not objs then return end
-        for _, o in ipairs(objs) do
-            local sg = o:FindFirstAncestorOfClass("ScreenGui")
-            if not ceOwnScreenGui(sg) then
-                local node = o
-                while node and node:IsA("GuiObject") do
-                    if node:IsA("GuiButton") then
-                        local slot = ceSlotIndex(node)
-                        if slot then
-                            -- gun button: equips only when the slot holds a gun
-                            if gunOn and ceEquipSlot(slot, "gun") then return end
-                            -- knife button: equips only when the slot holds a knife
-                            if knifeOn and ceEquipSlot(slot, "knife") then return end
-                        end
-                    end
-                    node = node.Parent
-                end
-            end
-        end
-    end)
-end))
 
 -- // [4] VISUALS & EFFECTS
 local function makeSound(id, parent, vol)
@@ -610,7 +455,7 @@ local function originPos(origin)
     return nil
 end
 
--- Kill All Gun packet with sound + tracer visuals.
+-- Gun kill packet with sound + tracer visuals (used by the Kill All combo).
 local function killGunShootAt(hitInst, aimPos)
     local origin = getGunOrigin()
     local oPos = origin and originPos(origin)
@@ -702,7 +547,7 @@ task.spawn(function()
     while true do
         task.wait(0.02)
         if Library._destroyed then return end
-        if S.AutoShootEnabled and not S.CrashAllEnabled and not S.KillGunEnabled then
+        if S.AutoShootEnabled and not S.CrashAllEnabled and not S.KillComboEnabled then
             local now = tick()
             if now >= nextShot then
                 if heldGun() then
@@ -805,11 +650,10 @@ task.spawn(function()
     end
 end)
 
--- // [5b] KILL ALL (auto method - tool-gated, server-paced)
--- Gun: while HOLDING a gun, auto-shoots the nearest enemy (one packet
---      per Cooldown window, real origin, jittered).
--- Knife: while HOLDING a knife, auto-throws the real decompiled
---      protocol: ThrowStart -> real flight time -> ThrowHit.
+-- // [5b] KILL ALL COMBO (gun + knife alternation, server-paced)
+-- ONE toggle: ONE gun shot at the nearest enemy -> switch to the knife
+-- -> ONE real throw (ThrowStart -> real flight time -> ThrowHit) ->
+-- switch back to the gun -> repeat forever. NO wall check, NO distance cap.
 RN_InternalFire = false
 -- External silent aim reads this flag to skip its redirect while Kill All fires.
 local function setInternalFire(v)
@@ -837,7 +681,7 @@ local function nearestKillTarget()
     return false
 end
 
--- ONE paced gun shot at the nearest enemy (Kill All Gun Once button)
+-- ONE paced gun shot at the nearest enemy (combo "Gun Once" pass / Once button)
 local function killGunShotAtNearest()
     if not ShootGun then return false end
     local tool = heldGun() or equip("gun")
@@ -884,7 +728,7 @@ local function knifeThrowSequence(tool, part, pos)
     return false
 end
 
--- ONE real throw at the nearest enemy (Kill All Knife Once button)
+-- ONE real throw at the nearest enemy (combo "Knife Once" pass / Once button)
 local function killKnifeThrowAtNearest()
     local tool = heldKnife() or equip("knife")
     if not tool then return false end
@@ -893,66 +737,73 @@ local function killKnifeThrowAtNearest()
     return knifeThrowSequence(tool, part, pos)
 end
 
--- KILL ALL GUN loop: auto-shoots the nearest enemy while HOLDING a gun
+-- KILL ALL COMBO loop: ONE toggle alternates the weapons forever -
+-- gun: one paced shot -> knife: one real throw -> back to the gun.
+-- NO wall check and NO distance cap (nearestKillTarget ignores walls),
+-- so the nearest valid enemy anywhere on the map is always hit.
+-- comboKnifeBusy / reachBusy are shared with Knife Reach Assist so the
+-- two systems never swap weapons in the same instant.
+local comboKnifeBusy = false
+local reachBusy, reachLast = false, 0
 task.spawn(function()
     while true do
-        task.wait(0.03)
         if Library._destroyed then return end
-        if S.KillGunEnabled and not S.CrashAllEnabled and not S.AutoShootEnabled then
-            local tool = heldGun()
-            if tool then
+        if S.KillComboEnabled and not S.CrashAllEnabled and not reachBusy then
+            -- PHASE 1: GUN - one paced shot at the nearest enemy
+            local gtool = equip("gun")
+            if gtool then
+                task.wait(0.04) -- let a fresh equip replicate before firing
                 local pace = math.max(S.KillGunDelay or 0.01,
-                    getGunCooldown(tool) + (S.KillGunMargin or 0.03) + math.random() * 0.03)
-                if os.clock() - gunLastShot >= pace then
+                    getGunCooldown(gtool) + (S.KillGunMargin or 0.03) + math.random() * 0.03)
+                -- Smart Rate: never fire inside the gun's cooldown window
+                while os.clock() - gunLastShot < pace do
+                    if Library._destroyed or not S.KillComboEnabled or S.CrashAllEnabled then break end
+                    task.wait(0.02)
+                end
+                if S.KillComboEnabled and not S.CrashAllEnabled then
                     local ok, part, pos = nearestKillTarget()
                     if ok then
                         setInternalFire(true)
                         pcall(killGunShootAt, part, pos)
                         setInternalFire(false)
                     else
-                        task.wait(0.12) -- no enemy in range - brief backoff
+                        task.wait(0.12) -- no valid enemy - brief backoff
                     end
                 end
-            end
-        end
-    end
-end)
-
--- KILL ALL KNIFE loop: auto-throws at the nearest enemy while HOLDING a
--- knife. One knife in flight at a time, then the re-arm gap.
-local knifeBusy = false
-task.spawn(function()
-    while true do
-        if Library._destroyed then return end
-        if S.KillKnifeEnabled and not S.CrashAllEnabled and not knifeBusy then
-            local tool = heldKnife()
-            if tool then
-                local ok, part, pos = nearestKillTarget()
-                if ok then
-                    knifeBusy = true
-                    pcall(knifeThrowSequence, tool, part, pos)
-                    -- re-arm gap (Kill Knife Delay slider) + tiny human jitter
-                    task.wait(math.max(0.1, S.KillKnifeDelay or 0.15) + math.random() * 0.05)
-                    knifeBusy = false
-                else
-                    task.wait(0.15)
-                end
             else
-                task.wait(0.2) -- not holding a knife: idle (Auto Equip Knife can equip one)
+                task.wait(0.15) -- no gun available - knife phase still runs
             end
+            -- PHASE 2: KNIFE - one real throw at the nearest enemy
+            if S.KillComboEnabled and not S.CrashAllEnabled and not reachBusy then
+                local ktool = equip("knife")
+                if ktool then
+                    local ok, part, pos = nearestKillTarget()
+                    if ok then
+                        comboKnifeBusy = true
+                        pcall(knifeThrowSequence, ktool, part, pos)
+                        comboKnifeBusy = false
+                    end
+                else
+                    task.wait(0.15) -- no knife available
+                end
+            end
+            -- re-arm gap (Kill Knife Delay slider) + tiny human jitter,
+            -- then the loop switches back to the gun and repeats
+            task.wait(math.max(0.05, S.KillKnifeDelay or 0.15) + math.random() * 0.05)
+        elseif S.KillComboEnabled and reachBusy then
+            task.wait(0.05) -- Reach Assist is mid-hop - let it finish first
         else
             task.wait(0.2)
         end
     end
 end)
 
--- Knife Reach Assist
-local reachBusy, reachLast = false, 0
+-- Knife Reach Assist (busy flags are declared above the combo loop)
 task.spawn(function()
     while true do
         task.wait(0.05)
         if Library._destroyed then return end
-        if S.KillKnifeEnabled and S.KnifeReachAssist and not S.CrashAllEnabled and not reachBusy then
+        if S.KillComboEnabled and S.KnifeReachAssist and not S.CrashAllEnabled and not reachBusy and not comboKnifeBusy then
             if os.clock() - reachLast >= S.KnifeReachCooldown then
                 local list = {}
                 for _, plr in ipairs(Players:GetPlayers()) do
@@ -3756,7 +3607,7 @@ local tAutoEquipGun = Main:CreateToggle({
 
 local tAutoEquipKnife = Main:CreateToggle({
     Name = "Auto Equip Knife", Icon = "sword", Flag = "MVSD_AutoEquipKnife", Default = false,
-    Tooltip = "Keeps a knife equipped automatically (great with Kill All Knife). Only one Auto Equip (Gun/Knife) can be active at a time.",
+    Tooltip = "Keeps a knife equipped automatically. Only one Auto Equip (Gun/Knife) can be active at a time.",
     Callback = function(v)
         RN.AutoEquipKnife.Enabled = v
         if v then pcall(RN.equip, "knife") end
@@ -3769,16 +3620,16 @@ Main:CreateToggle({Name = "Wall Check", Icon = "shield", Flag = "MVSD_WallCheck"
 Main:CreateSlider({Name = "Auto Shoot Cooldown", Icon = "timer", Min = 0.01, Max = 6, Default = 0.1, Step = 0.05, Flag = "MVSD_AutoShootCooldown",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.AutoShootCooldown = v end})
 
-Main:CreateSection("Kill All (Auto While Holding)")
-local tKillGun = Main:CreateToggle({Name = "Kill All Gun", Icon = "crosshair", Flag = "MVSD_KillGun", Default = false,
-    Tooltip = "While you HOLD a gun it auto-shoots the nearest enemy - UNLIMITED range, walls ignored. One packet per Cooldown window. Switch away from the gun to stop.",
-    Callback = function(v) S.KillGunEnabled = v end})
-local tKillKnife = Main:CreateToggle({Name = "Kill All Knife", Icon = "sword", Flag = "MVSD_KillKnife", Default = false,
-    Tooltip = "While you HOLD a knife it auto-throws at the nearest enemy - UNLIMITED range, walls ignored (ThrowStart -> real flight time -> ThrowHit). One knife in flight at a time.",
-    Callback = function(v) S.KillKnifeEnabled = v end})
+Main:CreateSection("Kill All (Gun + Knife Combo)")
+local tKillCombo = Main:CreateToggle({Name = "Kill All (Gun + Knife)", Icon = "crosshair", Flag = "MVSD_KillCombo", Default = false,
+    Tooltip = "ONE toggle, alternating forever: ONE gun shot at the nearest enemy -> switch to knife -> ONE real throw (ThrowStart -> real flight time -> ThrowHit) -> switch back to the gun. UNLIMITED range, walls ignored. Weapons are equipped automatically.",
+    Callback = function(v)
+        S.KillComboEnabled = v
+        Library:Notify(v and "Kill All Combo ON - gun -> knife -> gun loop." or "Kill All Combo OFF.", 3, "Kill All", "crosshair")
+    end})
 Main:CreateSlider({Name = "Kill Gun Delay", Icon = "timer", Min = 0.01, Max = 0.5, Default = 0.01, Step = 0.01, Flag = "MVSD_KillGunDelay",
     Format = function(v) return string.format("%.2fs", v) end,
-    Tooltip = "Extra floor between kill shots. The gun's Cooldown attribute does the pacing.",
+    Tooltip = "Extra floor between combo gun shots. The gun's Cooldown attribute does the pacing.",
     Callback = function(v) S.KillGunDelay = v end})
 Main:CreateSlider({Name = "Gun Jitter (Anti-Duplicate)", Icon = "shuffle", Min = 0, Max = 1.5, Default = 0.35, Step = 0.05, Flag = "MVSD_KillGunJitter",
     Format = function(v) return string.format("%.2f", v) .. " studs" end,
@@ -3790,23 +3641,20 @@ Main:CreateSlider({Name = "Gun Cooldown Margin", Icon = "clock", Min = 0, Max = 
     Callback = function(v) S.KillGunMargin = v end})
 Main:CreateSlider({Name = "Kill Knife Delay", Icon = "timer", Min = 0.05, Max = 1, Default = 0.15, Step = 0.05, Flag = "MVSD_KillKnifeDelay",
     Format = function(v) return string.format("%.2fs", v) end,
-    Tooltip = "Re-arm gap between knife throws (flight time is added automatically).",
+    Tooltip = "Re-arm gap before the combo switches back to the gun (knife flight time is added automatically).",
     Callback = function(v) S.KillKnifeDelay = v end})
 
-Main:CreateButton({Name = "Kill All Gun (Once)", Icon = "target",
-    Tooltip = "Fires ONE paced bullet at the nearest enemy right now.",
+Main:CreateButton({Name = "Kill All Combo (Once)", Icon = "target",
+    Tooltip = "Runs ONE full combo cycle right now: one paced gun shot, then one real knife throw.",
     Callback = function()
         task.spawn(function()
-            local sent = RN.killGunPass()
-            Library:Notify(sent and "Kill All Gun shot sent." or "No shot - no gun / cooldown still running / no enemy.", 3, "Kill All", sent and "crosshair" or "alert-triangle")
-        end)
-    end})
-Main:CreateButton({Name = "Kill All Knife (Once)", Icon = "sword",
-    Tooltip = "Performs ONE real knife throw at the nearest enemy right now.",
-    Callback = function()
-        task.spawn(function()
-            local sent = RN.killKnifePass()
-            Library:Notify(sent and "Knife throw sent." or "No throw - no knife / no enemy.", 3, "Kill All", sent and "sword" or "alert-triangle")
+            local shot = RN.killGunPass()
+            local thrown = RN.killKnifePass()
+            if shot or thrown then
+                Library:Notify("Combo cycle sent: " .. (shot and "gun shot" or "no gun") .. (thrown and " + knife throw" or " + no knife"), 3, "Kill All", "crosshair")
+            else
+                Library:Notify("No cycle - no weapon / cooldown still running / no enemy.", 3, "Kill All", "alert-triangle")
+            end
         end)
     end})
 
@@ -3822,7 +3670,7 @@ Main:CreateSlider({Name = "Kill Max Distance (0 = Unlimited)", Icon = "gauge", M
     Tooltip = "0 = unlimited range (default). Kill All ignores walls either way.",
     Callback = function(v) S.KillMaxDist = v end})
 Main:CreateToggle({Name = "Knife Reach Assist (TP)", Icon = "navigation", Flag = "MVSD_KnifeReach", Default = false,
-    Tooltip = "Experimental: briefly hops next to the target then returns. Guarantees knife kills at any range",
+    Tooltip = "Experimental: briefly hops next to the target then returns. Runs while Kill All (Gun + Knife) is ON.",
     Callback = function(v)
         S.KnifeReachAssist = v
         Library:Notify(v and "Reach Assist ON - expect small camera jumps." or "Reach Assist OFF.", 3, "Kill Reach", "navigation")
@@ -3946,7 +3794,7 @@ local Misc = Window:CreateTab("Misc", "skull")
 
 Misc:CreateSection("Crash All")
 local tCrashAll = Misc:CreateToggle({Name = "Crash All", Icon = "x-circle", Flag = "MVSD_CrashAll", Default = false,
-    Tooltip = "Sends a paced real knife sequence per target (ThrowStart -> ThrowHit -> Stab). Pauses Kill All and Auto Shoot.",
+    Tooltip = "Sends a paced real knife sequence per target (ThrowStart -> ThrowHit -> Stab). Pauses the Kill All Combo and Auto Shoot.",
     Callback = function(v) S.CrashAllEnabled = v RN.crashReset() end})
 Misc:CreateSlider({Name = "Crash All Delay", Icon = "clock", Min = 0.05, Max = 0.3, Default = 0.1, Step = 0.01, Flag = "MVSD_CrashDelay",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.CrashAllDelay = v end})
@@ -4228,12 +4076,12 @@ local Guide = Window:CreateTab("Guide", "book-open")
 Guide:CreateSection("Auto Shoot")
 Guide:CreateParagraph({Title = "Auto Shoot", Icon = "target",
     Content = "Auto-shoots the nearest enemy while you hold a gun.\nWall Check: ON = only shoot enemies in sight (Kill All ignores walls).\nPacing follows the gun's Cooldown attribute."})
-Guide:CreateParagraph({Title = "Auto Equip / Auto Equip (Click)", Icon = "package",
-    Content = "Auto Equip: keeps a gun (or knife) held automatically - only one at a time.\nAuto Equip Gun (Click) and Auto Equip Knife (Click) are 2 buttons: click the weapon's own slot in your inventory to equip it (gun slot = gun, knife slot = knife). Also works during the 5s prep freeze - the weapon is put back when the game strips it. Reacts only to your own clicks."})
+Guide:CreateParagraph({Title = "Auto Equip", Icon = "package",
+    Content = "Keeps a gun (or knife) held automatically - only one at a time.\nIt pauses while the Kill All Combo is switching weapons, and while Crash All or a knife Server Lag runs."})
 
 Guide:CreateSection("Kill All")
-Guide:CreateParagraph({Title = "Kill All Gun / Knife", Icon = "crosshair",
-    Content = "Both only fire while you HOLD the weapon.\nKILL ALL GUN: auto-shoots the nearest enemy, one packet per Cooldown window (real origin, jittered coordinates).\nKILL ALL KNIFE: real throw protocol - ThrowStart -> real flight time -> ThrowHit.\nUNLIMITED RANGE: walls and distance are ignored - the nearest enemy anywhere on the map is always targeted.\n(Once) buttons fire a single paced shot/throw on demand."})
+Guide:CreateParagraph({Title = "Kill All (Gun + Knife Combo)", Icon = "crosshair",
+    Content = "ONE toggle, alternating forever: ONE gun shot at the nearest enemy -> switch to the knife -> ONE real throw (ThrowStart -> real flight time -> ThrowHit) -> switch back to the gun.\nThe weapons are equipped automatically - you only need both in your inventory.\nUNLIMITED RANGE: walls and distance are ignored - the nearest enemy anywhere on the map is always targeted.\nThe (Once) button runs a single full cycle on demand."})
 Guide:CreateParagraph({Title = "Kill All Reach", Icon = "globe",
     Content = "Ignore Lobby / Pad Filter: ON = lobby/pad enemies are still targeted.\nKill Max Distance: 0 = UNLIMITED.\nKnife Reach Assist (TP): hops next to the target, registers the hit at point-blank, then returns.\nAllow Same Team: ON = also hits your own team."})
 
@@ -4261,7 +4109,7 @@ Guide:CreateParagraph({Title = "Gun & Abilities Cooldown", Icon = "zap",
 
 Guide:CreateSection("Keybinds")
 Guide:CreateParagraph({Title = "Keybind Reference", Icon = "key",
-    Content = "Combat:\n- G = Kill All Gun\n- H = Kill All Knife\n- Y = Auto Shoot\n- V = Auto Equip Gun\n- B = Auto Equip Knife\n- U = Auto Unanchor\n\nFarm: F3/F4 = Section 1 Left/Right, F5/F7 = Section 2 Left/Right\n\nInterface:\n- RightShift = Toggle UI\n- RightControl = Hide/Show Interface"})
+    Content = "Combat:\n- G = Kill All (Gun + Knife)\n- Y = Auto Shoot\n- V = Auto Equip Gun\n- B = Auto Equip Knife\n- U = Auto Unanchor\n\nFarm: F3/F4 = Section 1 Left/Right, F5/F7 = Section 2 Left/Right\n\nInterface:\n- RightShift = Toggle UI\n- RightControl = Hide/Show Interface"})
 
 -- // [11] KEYBIND TAB
 local function bindNotify(label, state, icon)
@@ -4273,17 +4121,11 @@ local function bindNotify(label, state, icon)
 end
 
 Binds:CreateSection("Combat Binds")
-Binds:CreateKeybind({Name = "Kill All Gun", Icon = "crosshair", Flag = "Bind_KillGun",
-    CurrentKeybind = Enum.KeyCode.G, Tooltip = "Toggle Kill All Gun ON/OFF",
+Binds:CreateKeybind({Name = "Kill All (Gun + Knife)", Icon = "crosshair", Flag = "Bind_KillCombo",
+    CurrentKeybind = Enum.KeyCode.G, Tooltip = "Toggle the Kill All Gun+Knife Combo ON/OFF",
     Callback = function()
-        tKillGun:Set(not S.KillGunEnabled)
-        bindNotify("Kill All Gun", S.KillGunEnabled, "crosshair")
-    end})
-Binds:CreateKeybind({Name = "Kill All Knife", Icon = "sword", Flag = "Bind_KillKnife",
-    CurrentKeybind = Enum.KeyCode.H, Tooltip = "Toggle Kill All Knife ON/OFF",
-    Callback = function()
-        tKillKnife:Set(not S.KillKnifeEnabled)
-        bindNotify("Kill All Knife", S.KillKnifeEnabled, "sword")
+        tKillCombo:Set(not S.KillComboEnabled)
+        bindNotify("Kill All Combo", S.KillComboEnabled, "crosshair")
     end})
 Binds:CreateKeybind({Name = "Auto Shoot", Icon = "target", Flag = "Bind_AutoShoot",
     CurrentKeybind = Enum.KeyCode.Y, Tooltip = "Toggle Auto Shoot ON/OFF",
@@ -4392,16 +4234,13 @@ end
 if Window._extraCleanups then
     table.insert(Window._extraCleanups, function()
         RN.stopAllFarm()
-        S.KillGunEnabled = false
-        S.KillKnifeEnabled = false
+        S.KillComboEnabled = false
         S.KnifeReachAssist = false
         S.CrashAllEnabled = false
         S.LagEnabled = false
         RN.ESP.Enabled = false
         RN.AutoEquipGun.Enabled = false
         RN.AutoEquipKnife.Enabled = false
-        if RN.ClickEquipGun then RN.ClickEquipGun.Enabled = false end
-        if RN.ClickEquipKnife then RN.ClickEquipKnife.Enabled = false end
         RN.awSetEnabled(false)
         RN.modRestoreAll()
         RN.espClearAll()
