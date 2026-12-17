@@ -1,8 +1,11 @@
 --[[
     ============================================================
     Powered by: Zaycapcay & Exterminate0
-    V22: Kill All Gun + Knife COMBINED - one toggle alternates
-    gun shot -> knife throw -> gun shot (repeat forever), walls ignored.
+    V23: Kill All Combo V3 - ROUND-BASED multi-target (2v2/3v3/4v4):
+    gun kill -> Throw Knife Amount (2-5 slider) real throws, ONE throw per
+    OTHER enemy -> gun kills the NEXT enemy -> repeat until ALL enemies
+    are dead. Enemies who die or leave/out are skipped instantly (auto
+    target switch). Fast round pacing so enemies never get far.
     Click Equip Gun/Knife removed.
     ============================================================
 ]]
@@ -84,7 +87,8 @@ local S = {
     AutoUnanchor = false,
 
     KillComboEnabled = false,
-    KillGunDelay = 0.01, KillKnifeDelay = 0.15,   -- combo: gun pace floor / knife re-arm gap
+    KillGunDelay = 0.01, KillKnifeDelay = 0.05,   -- combo: gun pace floor / knife re-arm gap (0.05 = fast rounds)
+    KillComboKnifeAmount = 2,                     -- knife throws per combo round (slider 2-5)
 
     -- SMART RATE: packet rhythm follows the weapon's real cooldown
     KillGunJitter = 0.35,          -- micro-jitter on every packet (anti-duplicate)
@@ -737,59 +741,135 @@ local function killKnifeThrowAtNearest()
     return knifeThrowSequence(tool, part, pos)
 end
 
--- KILL ALL COMBO loop: ONE toggle alternates the weapons forever -
--- gun: one paced shot -> knife: one real throw -> back to the gun.
--- NO wall check and NO distance cap (nearestKillTarget ignores walls),
--- so the nearest valid enemy anywhere on the map is always hit.
+-- KILL ALL COMBO V3 loop: ONE toggle runs a ROUND-BASED multi-target kill -
+-- GUN: one paced shot at the FIRST (nearest) enemy -> KNIFE: Throw Knife
+-- Amount (2-5) real throws, ONE throw per OTHER enemy (round-robin, so a
+-- 4v4 is exactly: gun kill -> knife -> knife -> gun kill ...) -> back to
+-- the GUN on the NEXT alive enemy -> repeat until ALL enemies are dead.
+-- The target list is REBUILT before every shot / every throw: an enemy who
+-- died or left the game drops out instantly and the target auto-switches
+-- to the next alive enemy. NO wall check and NO distance cap.
 -- comboKnifeBusy / reachBusy are shared with Knife Reach Assist so the
 -- two systems never swap weapons in the same instant.
 local comboKnifeBusy = false
 local reachBusy, reachLast = false, 0
+
+-- ALL valid kill targets, nearest first (dead / left players never included)
+local function killTargetList()
+    local char = LocalPlayer.Character
+    local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+    local out = {}
+    if not myRoot then return out end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local ok, rt, hum = killValidTarget(plr)
+        if ok and hum and hum.Health > 0 then
+            out[#out + 1] = { part = rt, dist = (rt.Position - myRoot.Position).Magnitude }
+        end
+    end
+    table.sort(out, function(a, b) return a.dist < b.dist end)
+    return out
+end
+
+-- knife throws per round = Throw Knife Amount slider, clamped 2-5
+local function comboThrowCount()
+    local v = tonumber(S.KillComboKnifeAmount) or 2
+    return math.clamp(math.floor(v + 0.5), 2, 5)
+end
+
+-- ONE paced gun shot: waits out the gun's real cooldown, then fires at the
+-- round's target - if that enemy died/left while waiting, the shot
+-- auto-switches to the nearest ALIVE enemy at the fire moment.
+-- Returns the HumanoidRootPart actually shot (knives target the OTHERS).
+local function comboGunKill(tool, entry)
+    if not ShootGun or not tool then return nil end
+    local pace = math.max(S.KillGunDelay or 0.01,
+        getGunCooldown(tool) + (S.KillGunMargin or 0.03) + math.random() * 0.03)
+    -- Smart Rate: never fire inside the gun's cooldown window
+    while os.clock() - gunLastShot < pace do
+        if Library._destroyed or not S.KillComboEnabled or S.CrashAllEnabled then return nil end
+        task.wait(0.02)
+    end
+    if Library._destroyed or not S.KillComboEnabled or S.CrashAllEnabled then return nil end
+    local part, pos
+    if entry and entry.part and entry.part.Parent then
+        part, pos = entry.part, entry.part.Position
+    else
+        local ok, p2, pos2 = nearestKillTarget() -- target left/out -> next enemy
+        if ok then part, pos = p2, pos2 end
+    end
+    if not part then return nil end
+    setInternalFire(true)
+    local sent = killGunShootAt(part, pos)
+    setInternalFire(false)
+    if sent then return part end
+    return nil
+end
+
+-- ONE knife throw at a list entry (live-part re-check: skip dead / left enemies)
+local function comboKnifeThrow(tool, entry)
+    if not entry or not entry.part or not entry.part.Parent then return false end
+    local ok, res = pcall(knifeThrowSequence, tool, entry.part, entry.part.Position)
+    return ok and res == true
+end
+
+-- knife throw target: OTHER enemies first (ONE throw per enemy) - prefers
+-- an enemy not yet hit this round (no skips when one dies mid-round, so a
+-- 4v4 is exactly gun kill -> knife -> knife -> gun kill ...); if only the
+-- gun target is still alive, the knife finishes it instead.
+-- The list is rebuilt every call -> enemies who died / left are skipped.
+local function comboKnifeTarget(gunPart, hitParts)
+    local live = killTargetList()
+    local others = {}
+    for _, t in ipairs(live) do
+        if t.part ~= gunPart then others[#others + 1] = t end
+    end
+    local pool = (#others > 0) and others or live
+    if #pool == 0 then return nil end
+    for _, t in ipairs(pool) do
+        if not hitParts[t.part] then return t end -- next enemy not yet hit this round
+    end
+    return pool[1] -- every enemy hit once this round -> cycle starts over
+end
+
 task.spawn(function()
     while true do
         if Library._destroyed then return end
         if S.KillComboEnabled and not S.CrashAllEnabled and not reachBusy then
-            -- PHASE 1: GUN - one paced shot at the nearest enemy
-            local gtool = equip("gun")
-            if gtool then
-                task.wait(0.04) -- let a fresh equip replicate before firing
-                local pace = math.max(S.KillGunDelay or 0.01,
-                    getGunCooldown(gtool) + (S.KillGunMargin or 0.03) + math.random() * 0.03)
-                -- Smart Rate: never fire inside the gun's cooldown window
-                while os.clock() - gunLastShot < pace do
-                    if Library._destroyed or not S.KillComboEnabled or S.CrashAllEnabled then break end
-                    task.wait(0.02)
-                end
-                if S.KillComboEnabled and not S.CrashAllEnabled then
-                    local ok, part, pos = nearestKillTarget()
-                    if ok then
-                        setInternalFire(true)
-                        pcall(killGunShootAt, part, pos)
-                        setInternalFire(false)
-                    else
-                        task.wait(0.12) -- no valid enemy - brief backoff
-                    end
-                end
+            local list = killTargetList()
+            if #list == 0 then
+                task.wait(0.2) -- all enemies dead / no enemies: keep scanning
             else
-                task.wait(0.15) -- no gun available - knife phase still runs
-            end
-            -- PHASE 2: KNIFE - one real throw at the nearest enemy
-            if S.KillComboEnabled and not S.CrashAllEnabled and not reachBusy then
-                local ktool = equip("knife")
-                if ktool then
-                    local ok, part, pos = nearestKillTarget()
-                    if ok then
-                        comboKnifeBusy = true
-                        pcall(knifeThrowSequence, ktool, part, pos)
-                        comboKnifeBusy = false
-                    end
+                -- PHASE 1: GUN - kill the FIRST (nearest) enemy
+                local gunPart = nil
+                local gtool = equip("gun")
+                if gtool then
+                    task.wait(0.04) -- let a fresh equip replicate before firing
+                    gunPart = comboGunKill(gtool, list[1])
                 else
-                    task.wait(0.15) -- no knife available
+                    task.wait(0.15) -- no gun available - knife phase still runs
                 end
+                -- PHASE 2: KNIFE xN - ONE throw per OTHER enemy (Throw Knife Amount 2-5)
+                if S.KillComboEnabled and not S.CrashAllEnabled and not reachBusy then
+                    local ktool = equip("knife")
+                    if ktool then
+                        comboKnifeBusy = true
+                        local hitParts = {}
+                        for _ = 1, comboThrowCount() do
+                            if Library._destroyed or not S.KillComboEnabled or S.CrashAllEnabled or reachBusy then break end
+                            local t = comboKnifeTarget(gunPart, hitParts)
+                            if not t then break end -- every enemy is already dead
+                            hitParts[t.part] = true
+                            comboKnifeThrow(ktool, t)
+                        end
+                        comboKnifeBusy = false
+                    else
+                        task.wait(0.15) -- no knife available
+                    end
+                end
+                -- re-arm gap (Kill Knife Delay slider) + tiny human jitter,
+                -- then the loop switches back to the gun: gun -> knife xN -> gun ...
+                task.wait(math.max(0.02, S.KillKnifeDelay or 0.05) + math.random() * 0.03)
             end
-            -- re-arm gap (Kill Knife Delay slider) + tiny human jitter,
-            -- then the loop switches back to the gun and repeats
-            task.wait(math.max(0.05, S.KillKnifeDelay or 0.15) + math.random() * 0.05)
         elseif S.KillComboEnabled and reachBusy then
             task.wait(0.05) -- Reach Assist is mid-hop - let it finish first
         else
@@ -797,6 +877,32 @@ task.spawn(function()
         end
     end
 end)
+
+-- ONE full combo round on demand ((Once) button): gun shot -> knife throws
+local function killComboRoundOnce()
+    local list = killTargetList()
+    if #list == 0 then return false end
+    local gtool = heldGun() or equip("gun")
+    local gunPart = nil
+    if gtool then
+        task.wait(0.04)
+        gunPart = comboGunKill(gtool, list[1])
+    end
+    local thrown = 0
+    local ktool = heldKnife() or equip("knife")
+    if ktool then
+        comboKnifeBusy = true
+        local hitParts = {}
+        for _ = 1, comboThrowCount() do
+            local t = comboKnifeTarget(gunPart, hitParts)
+            if not t then break end
+            hitParts[t.part] = true
+            if comboKnifeThrow(ktool, t) then thrown += 1 end
+        end
+        comboKnifeBusy = false
+    end
+    return gunPart ~= nil or thrown > 0
+end
 
 -- Knife Reach Assist (busy flags are declared above the combo loop)
 task.spawn(function()
@@ -867,6 +973,7 @@ RN.AutoEquipKnife = AutoEquipKnife
 RN.clearTracers = clearTracers
 RN.killGunPass = killGunShotAtNearest
 RN.killKnifePass = killKnifeThrowAtNearest
+RN.killComboRound = killComboRoundOnce
 RN.crashReset = function() end -- legacy no-op
 end
 
@@ -3622,10 +3729,10 @@ Main:CreateSlider({Name = "Auto Shoot Cooldown", Icon = "timer", Min = 0.01, Max
 
 Main:CreateSection("Kill All (Gun + Knife Combo)")
 local tKillCombo = Main:CreateToggle({Name = "Kill All (Gun + Knife)", Icon = "crosshair", Flag = "MVSD_KillCombo", Default = false,
-    Tooltip = "ONE toggle, alternating forever: ONE gun shot at the nearest enemy -> switch to knife -> ONE real throw (ThrowStart -> real flight time -> ThrowHit) -> switch back to the gun. UNLIMITED range, walls ignored. Weapons are equipped automatically.",
+    Tooltip = "ONE toggle, ROUND-BASED forever: gun shot kills the nearest enemy -> switch to knife -> Throw Knife Amount (2-5) real throws, ONE throw per OTHER enemy (2v2/3v3/4v4) -> gun on the NEXT enemy -> repeat until ALL enemies are dead. Enemies who die or leave/out are skipped instantly (auto target switch). UNLIMITED range, walls ignored. Weapons are equipped automatically.",
     Callback = function(v)
         S.KillComboEnabled = v
-        Library:Notify(v and "Kill All Combo ON - gun -> knife -> gun loop." or "Kill All Combo OFF.", 3, "Kill All", "crosshair")
+        Library:Notify(v and "Kill All Combo ON - gun -> knife xN -> gun (multi-target)." or "Kill All Combo OFF.", 3, "Kill All", "crosshair")
     end})
 Main:CreateSlider({Name = "Kill Gun Delay", Icon = "timer", Min = 0.01, Max = 0.5, Default = 0.01, Step = 0.01, Flag = "MVSD_KillGunDelay",
     Format = function(v) return string.format("%.2fs", v) end,
@@ -3639,21 +3746,24 @@ Main:CreateSlider({Name = "Gun Cooldown Margin", Icon = "clock", Min = 0, Max = 
     Format = function(v) return string.format("%.2fs", v) end,
     Tooltip = "Extra wait on top of the gun's Cooldown. Lower = faster, raise it if shots get dropped.",
     Callback = function(v) S.KillGunMargin = v end})
-Main:CreateSlider({Name = "Kill Knife Delay", Icon = "timer", Min = 0.05, Max = 1, Default = 0.15, Step = 0.05, Flag = "MVSD_KillKnifeDelay",
+Main:CreateSlider({Name = "Kill Knife Delay", Icon = "timer", Min = 0.05, Max = 1, Default = 0.05, Step = 0.05, Flag = "MVSD_KillKnifeDelay",
     Format = function(v) return string.format("%.2fs", v) end,
-    Tooltip = "Re-arm gap before the combo switches back to the gun (knife flight time is added automatically).",
+    Tooltip = "Re-arm gap before the combo switches back to the gun (knife flight time is added automatically). Lower = faster rounds.",
     Callback = function(v) S.KillKnifeDelay = v end})
+Main:CreateSlider({Name = "Throw Knife Amount", Icon = "sword", Min = 2, Max = 5, Default = 2, Step = 1, Flag = "MVSD_KillKnifeAmount",
+    Format = function(v) return tostring(v) .. "x throw" end,
+    Tooltip = "Knife throws per combo round (2-5). ONE throw per OTHER enemy, round-robin. Example 4v4 with 2: gun kill -> knife -> knife -> gun kill.",
+    Callback = function(v) S.KillComboKnifeAmount = v end})
 
 Main:CreateButton({Name = "Kill All Combo (Once)", Icon = "target",
-    Tooltip = "Runs ONE full combo cycle right now: one paced gun shot, then one real knife throw.",
+    Tooltip = "Runs ONE full combo round right now: one paced gun shot at the nearest enemy, then Throw Knife Amount real throws at the OTHER enemies.",
     Callback = function()
         task.spawn(function()
-            local shot = RN.killGunPass()
-            local thrown = RN.killKnifePass()
-            if shot or thrown then
-                Library:Notify("Combo cycle sent: " .. (shot and "gun shot" or "no gun") .. (thrown and " + knife throw" or " + no knife"), 3, "Kill All", "crosshair")
+            local done = RN.killComboRound()
+            if done then
+                Library:Notify("Combo round sent: gun shot + knife throws on other enemies.", 3, "Kill All", "crosshair")
             else
-                Library:Notify("No cycle - no weapon / cooldown still running / no enemy.", 3, "Kill All", "alert-triangle")
+                Library:Notify("No round - no weapon / cooldown still running / no enemy.", 3, "Kill All", "alert-triangle")
             end
         end)
     end})
@@ -4081,7 +4191,7 @@ Guide:CreateParagraph({Title = "Auto Equip", Icon = "package",
 
 Guide:CreateSection("Kill All")
 Guide:CreateParagraph({Title = "Kill All (Gun + Knife Combo)", Icon = "crosshair",
-    Content = "ONE toggle, alternating forever: ONE gun shot at the nearest enemy -> switch to the knife -> ONE real throw (ThrowStart -> real flight time -> ThrowHit) -> switch back to the gun.\nThe weapons are equipped automatically - you only need both in your inventory.\nUNLIMITED RANGE: walls and distance are ignored - the nearest enemy anywhere on the map is always targeted.\nThe (Once) button runs a single full cycle on demand."})
+    Content = "ONE toggle, ROUND-BASED forever: GUN shot kills the nearest enemy -> switch to the KNIFE -> Throw Knife Amount (2-5) real throws, ONE throw per OTHER enemy -> switch back to the GUN on the next alive enemy -> repeat until ALL enemies are dead.\n2v2 / 3v3 / 4v4 ready: example 4v4 with amount 2 = gun kill -> knife -> knife -> gun kill.\nAn enemy who dies or leaves the game is skipped instantly - the target auto-switches to the next alive enemy.\nFast round pacing: the target list is rebuilt before every shot and every throw, so enemies never get far.\nThe weapons are equipped automatically - you only need both in your inventory.\nUNLIMITED RANGE: walls and distance are ignored - the nearest enemy anywhere on the map is always targeted.\nThe (Once) button runs a single full round on demand."})
 Guide:CreateParagraph({Title = "Kill All Reach", Icon = "globe",
     Content = "Ignore Lobby / Pad Filter: ON = lobby/pad enemies are still targeted.\nKill Max Distance: 0 = UNLIMITED.\nKnife Reach Assist (TP): hops next to the target, registers the hit at point-blank, then returns.\nAllow Same Team: ON = also hits your own team."})
 
@@ -4285,3 +4395,4 @@ Library:Notify("Thank you for using this script!", 6, "Ro-Netrium", "flame")
 
 task.wait(1)
 loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/LEKz4VKd-BASERNET/refs/heads/main/Xi7rJi34-CheckUser.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/7yd7/Hub/refs/heads/Branch/GUIS/Emotes.lua"))()
