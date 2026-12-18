@@ -1,8 +1,16 @@
---[[ Ro-netrium Hub - Survive Area 51 V3.7 ]]
+--[[ Ro-netrium Hub - Survive Area 51 V3.8 ]]
 --[[ Powered by Ro-Netrium Library V5.9.1 ]]
---[[ V3.7: Supply Detector = PERSISTENT spawn cycle timer - Status/Time keeps running
-    after someone takes the supply (never goes back to '-') and only resets to 0
-    when the NEXT supply spawns + new "Next in:" countdown row (spawn cycle = 120s) ]]
+--[[ V3.8 CHANGELOG:
+    - Kill-Aura = MULTI-GUN: auto-equips ALL guns, EVERY gun fires its own
+      InflictTarget packet at every mob in range (range slider, default 40 studs)
+      -> no longer only 1 weapon dealing damage (packet / multi-instance method)
+    - Auto Farm Money = same multi-gun packet method + auto-equips all guns
+    - Fixed Equip All Guns (Mobile): every gun now deals damage, not just 1
+    - Kill All Monsters (MvS) toggle + Kill All Monsters (Once) button REMOVED
+    - Event Monitor + Supply Detector now use the BUILT-IN library panel
+      (live auto-updating paragraphs) instead of the custom ScreenGui panels
+    - Event Prediction improved: prediction stays visible after the event
+      closes (last known cycle position) and works before the first event ]]
 
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
@@ -166,6 +174,58 @@ local function inflict(tool, humanoid)
             remote:FireServer("Head", humanoid, head, tool, HIT_VECTOR)
         end)
     end
+end
+
+--// ==========================================================
+--// [V3.8] MULTI-GUN HELPERS (packet / multi-instance method)
+--// Every gun (equipped on the character AND still in the backpack) fires
+--// its OWN InflictTarget remote with its OWN tool instance, so ALL guns
+--// deal their damage at once - not just the one held tool.
+--// ==========================================================
+local function getAllGuns()
+    local guns = {}
+    local containers = { getChar(), LocalPlayer:FindFirstChildOfClass("Backpack") }
+    for _, container in ipairs(containers) do
+        if container then
+            for _, tool in ipairs(container:GetChildren()) do
+                if tool:IsA("Tool") and tool:FindFirstChild("GunScript_Server") then
+                    guns[#guns + 1] = tool
+                end
+            end
+        end
+    end
+    return guns
+end
+
+-- equip EVERY gun from the backpack onto the character (visual multi-equip)
+local function equipAllGuns()
+    local c = getChar()
+    local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if not c or not bp then return 0 end
+    local n = 0
+    for _, tool in ipairs(bp:GetChildren()) do
+        if tool:IsA("Tool") and tool:FindFirstChild("GunScript_Server") then
+            tool.Parent = c
+            n += 1
+        end
+    end
+    return n
+end
+
+-- ONE hit from EVERY gun at ONE target (multi-instance damage packets)
+local function allGunsInflict(humanoid, head)
+    if not humanoid or not humanoid.Parent or not head then return 0 end
+    local n = 0
+    for _, tool in ipairs(getAllGuns()) do
+        local remote = findPath(tool, "GunScript_Server", "InflictTarget")
+        if remote then
+            pcall(function()
+                remote:FireServer("Head", humanoid, head, tool, HIT_VECTOR)
+            end)
+            n += 1
+        end
+    end
+    return n
 end
 
 local function modifyGuns(applyFn, label)
@@ -400,7 +460,7 @@ local EVENT_CYCLE = {
     { name = "CyberLand",        kind = "Portal",      gun = "Mech O' Matic",     markers = { { nil, "CyberLand" } } },
     { name = "MazeWorld",        kind = "Portal",      gun = "Dual LX3",          markers = { { nil, "MazeWorld" } } },
     { name = "Cultist",          kind = "RandomEvent", gun = "-",                      markers = { { "RandomEvent", "CultistSiren" }, { nil, "Cultist" } } },
-    { name = "CorruptedZone",    kind = "Portal",      gun = "RGB",               markers = { { nil, "CorruptedZone" }, { nil, "CorruptedZone" } } },
+    { name = "CorruptedZone",    kind = "Portal",      gun = "RGB",               markers = { { nil, "CorruptedZone" } } },
 }
 
 local UserInputService = game:GetService("UserInputService")
@@ -473,9 +533,11 @@ local function epScan()
     end
 end
 
+-- [V3.8 FIX] prediction never dies: it keeps running from the LAST known
+-- cycle position even after the event closes, and falls back to the first
+-- cycle slot before anything has been seen (no more empty prediction).
 local function epPredictNext()
-    local from = epState.activeIdx or epState.seqPos
-    if not from then return nil end
+    local from = epState.activeIdx or epState.seqPos or 1
     local n = #EVENT_CYCLE
     local first = (from % n) + 1
     local out = { first }
@@ -512,252 +574,66 @@ local function epScanGameTimer()
     return best
 end
 
---// panel GUI (drag it anywhere via the title bar)
-local eventPanelGui = nil
-local epCurName, epCurGun, epCurType, epCurStatus
-local epNextName, epNextGun, epNextType, epNextIn
-local epCloseBtn, epRefreshBtn, epDragConn
+--// [V3.8] EVENT MONITOR = BUILT-IN LIBRARY PANEL (live Paragraph)
+--// The old custom ScreenGui floating panel is gone: the live status is now
+--// written into a paragraph element below (uses the library's own UI).
+local eventPara = MainTab:CreateParagraph({
+    Title = "Event Monitor (Live)",
+    Icon = "timer",
+    Content = "Scanning portal / event markers...",
+})
 
-do
-    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if pg then
-        local old = pg:FindFirstChild("RN51_EventPanel")
-        if old then old:Destroy() end
-    end
-
-    eventPanelGui = Instance.new("ScreenGui")
-    eventPanelGui.Name = "RN51_EventPanel"
-    eventPanelGui.ResetOnSpawn = false
-    eventPanelGui.DisplayOrder = 999
-    eventPanelGui.Enabled = true
-
-    local panel = Instance.new("Frame")
-    panel.Name = "Panel"
-    panel.Size = UDim2.new(0, 270, 0, 252)
-    panel.Position = UDim2.new(1, -285, 0.5, -126)
-    panel.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
-    panel.BorderSizePixel = 0
-    panel.Active = true
-    panel.Parent = eventPanelGui
-    Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 8)
-    local panelStroke = Instance.new("UIStroke", panel)
-    panelStroke.Color = Color3.fromRGB(70, 70, 80)
-    panelStroke.Thickness = 1
-
-    local titleBar = Instance.new("Frame")
-    titleBar.Name = "TitleBar"
-    titleBar.Size = UDim2.new(1, 0, 0, 32)
-    titleBar.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
-    titleBar.BorderSizePixel = 0
-    titleBar.Parent = panel
-    Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 8)
-
-    local panelTitle = Instance.new("TextLabel")
-    panelTitle.Size = UDim2.new(1, -50, 0, 15)
-    panelTitle.Position = UDim2.new(0, 10, 0, 3)
-    panelTitle.BackgroundTransparency = 1
-    panelTitle.Text = "EVENT MONITOR"
-    panelTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
-    panelTitle.Font = Enum.Font.GothamBold
-    panelTitle.TextSize = 13
-    panelTitle.TextXAlignment = Enum.TextXAlignment.Left
-    panelTitle.Parent = titleBar
-
-    local panelSub = Instance.new("TextLabel")
-    panelSub.Size = UDim2.new(1, -50, 0, 12)
-    panelSub.Position = UDim2.new(0, 10, 0, 17)
-    panelSub.BackgroundTransparency = 1
-    panelSub.Text = "Survive Area 51 | Live Portal Status"
-    panelSub.TextColor3 = Color3.fromRGB(140, 140, 148)
-    panelSub.Font = Enum.Font.Gotham
-    panelSub.TextSize = 10
-    panelSub.TextXAlignment = Enum.TextXAlignment.Left
-    panelSub.Parent = titleBar
-
-    epCloseBtn = Instance.new("TextButton")
-    epCloseBtn.Size = UDim2.new(0, 24, 0, 24)
-    epCloseBtn.Position = UDim2.new(1, -28, 0, 4)
-    epCloseBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
-    epCloseBtn.Text = "X"
-    epCloseBtn.TextColor3 = Color3.fromRGB(255, 120, 120)
-    epCloseBtn.Font = Enum.Font.GothamBold
-    epCloseBtn.TextSize = 12
-    epCloseBtn.BorderSizePixel = 0
-    epCloseBtn.Parent = titleBar
-    Instance.new("UICorner", epCloseBtn).CornerRadius = UDim.new(0, 6)
-
-    local function epSectionHeader(y, text, color)
-        local h = Instance.new("TextLabel")
-        h.Size = UDim2.new(1, -20, 0, 14)
-        h.Position = UDim2.new(0, 10, 0, y)
-        h.BackgroundTransparency = 1
-        h.Text = text
-        h.TextColor3 = color
-        h.Font = Enum.Font.GothamBold
-        h.TextSize = 11
-        h.TextXAlignment = Enum.TextXAlignment.Left
-        h.Parent = panel
-    end
-
-    local function epRow(y, keyText)
-        local k = Instance.new("TextLabel")
-        k.Size = UDim2.new(0, 58, 0, 14)
-        k.Position = UDim2.new(0, 10, 0, y)
-        k.BackgroundTransparency = 1
-        k.Text = keyText
-        k.TextColor3 = Color3.fromRGB(150, 150, 158)
-        k.Font = Enum.Font.Gotham
-        k.TextSize = 11
-        k.TextXAlignment = Enum.TextXAlignment.Left
-        k.Parent = panel
-        local v = Instance.new("TextLabel")
-        v.Size = UDim2.new(1, -84, 0, 14)
-        v.Position = UDim2.new(0, 72, 0, y)
-        v.BackgroundTransparency = 1
-        v.Text = "-"
-        v.TextColor3 = Color3.fromRGB(235, 235, 240)
-        v.Font = Enum.Font.GothamMedium
-        v.TextSize = 11
-        v.TextXAlignment = Enum.TextXAlignment.Left
-        v.TextTruncate = Enum.TextTruncate.AtEnd
-        v.Parent = panel
-        return v
-    end
-
-    epSectionHeader(38, "CURRENT MAP / EVENT", Color3.fromRGB(255, 204, 0))
-    epCurName = epRow(56, "Map:")
-    epCurGun = epRow(72, "Gun:")
-    epCurType = epRow(88, "Type:")
-    epCurStatus = epRow(104, "Status:")
-
-    epSectionHeader(126, "NEXT MAP (PREDICTION)", Color3.fromRGB(46, 230, 110))
-    epNextName = epRow(144, "Map:")
-    epNextGun = epRow(160, "Gun:")
-    epNextType = epRow(176, "Type:")
-    epNextIn = epRow(192, "Next in:")
-
-    epRefreshBtn = Instance.new("TextButton")
-    epRefreshBtn.Size = UDim2.new(1, -20, 0, 26)
-    epRefreshBtn.Position = UDim2.new(0, 10, 0, 214)
-    epRefreshBtn.BackgroundColor3 = Color3.fromRGB(46, 230, 110)
-    epRefreshBtn.Text = "REFRESH PANEL"
-    epRefreshBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
-    epRefreshBtn.Font = Enum.Font.GothamBold
-    epRefreshBtn.TextSize = 12
-    epRefreshBtn.BorderSizePixel = 0
-    epRefreshBtn.Parent = panel
-    Instance.new("UICorner", epRefreshBtn).CornerRadius = UDim.new(0, 6)
-
-    -- dragging (title bar)
-    local dragging = false
-    local dragStart, startPos = nil, nil
-    titleBar.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = panel.Position
-        end
-    end)
-    titleBar.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end)
-    epDragConn = UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            local delta = input.Position - dragStart
-            panel.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y
-            )
-        end
-    end)
-
-    pcall(function()
-        eventPanelGui.Parent = LocalPlayer:WaitForChild("PlayerGui", 10)
-    end)
-end
-
---// LIVE WORKSPACE STATE ONLY: every row stays '-' until a portal/event
---// marker really exists in the workspace, and resets to '-' the moment
---// the portal closes / the marker is removed (no fake time estimates).
+--// LIVE WORKSPACE STATE ONLY: rows stay '-' until a portal/event marker
+--// really exists in the workspace and reset to '-' the moment it closes.
+--// [V3.8] everything is written into the BUILT-IN library paragraph and
+--// the next-map prediction stays visible even when nothing is active.
 local function epUpdate()
     epScan()
     local now = os.clock()
+    local lines = {}
     if epState.activeIdx then
         local slot = EVENT_CYCLE[epState.activeIdx]
-        epCurName.Text = slot.name
-        epCurGun.Text = slot.gun
-        epCurType.Text = slot.kind
-        epCurStatus.Text = "Active " .. epFmt(now - (epState.activeSince or now))
-
-        local preds = epPredictNext()
-        if preds then
-            local names, guns, kinds = {}, {}, {}
-            for _, idx in ipairs(preds) do
-                local s = EVENT_CYCLE[idx]
-                table.insert(names, s.name)
-                table.insert(guns, s.gun)
-                table.insert(kinds, s.kind)
-            end
-            epNextName.Text = table.concat(names, " / ")
-            epNextGun.Text = table.concat(guns, " / ")
-            epNextType.Text = table.concat(kinds, " / ")
-        else
-            epNextName.Text = "-"
-            epNextGun.Text = "-"
-            epNextType.Text = "-"
-        end
-        local timer = epScanGameTimer()
-        epNextIn.Text = timer or "-"
+        lines[#lines + 1] = "Map: " .. slot.name .. "  |  Gun: " .. slot.gun
+        lines[#lines + 1] = "Type: " .. slot.kind .. "  |  Status: Active " .. epFmt(now - (epState.activeSince or now))
     else
-        epCurName.Text = "-"
-        epCurGun.Text = "-"
-        epCurType.Text = "-"
-        epCurStatus.Text = "-"
-        epNextName.Text = "-"
-        epNextGun.Text = "-"
-        epNextType.Text = "-"
-        epNextIn.Text = "-"
+        lines[#lines + 1] = "Map: -  |  Gun: -"
+        lines[#lines + 1] = "Type: -  |  Status: No portal / event on the map"
     end
+    local preds = epPredictNext()
+    if preds then
+        local names, guns, kinds = {}, {}, {}
+        for _, idx in ipairs(preds) do
+            local s = EVENT_CYCLE[idx]
+            table.insert(names, s.name)
+            table.insert(guns, s.gun)
+            table.insert(kinds, s.kind)
+        end
+        lines[#lines + 1] = "Next map: " .. table.concat(names, " / ")
+        lines[#lines + 1] = "Next gun: " .. table.concat(guns, " / ") .. "  (" .. table.concat(kinds, " / ") .. ")"
+        if epState.activeIdx then
+            lines[#lines + 1] = "Next in: " .. (epScanGameTimer() or "unknown")
+        end
+    end
+    pcall(function() eventPara:Set({ Content = table.concat(lines, "\n") }) end)
 end
 
 local eventPanelToggle = MainTab:CreateToggle({
-    Name = "Show Event Monitor Panel", Icon = "timer", Flag = "EventPanel", Default = true,
-    Tooltip = "Live workspace check: Map / Gun / Type / Status appear ONLY while a portal or event really exists in the workspace and reset to '-' when it closes. Next map prediction (2 when a RandomEvent can be skipped) shows only while an event is active. REFRESH button included. Drag it anywhere via the title bar.",
+    Name = "Show Event Monitor (Panel)", Icon = "timer", Flag = "EventPanel", Default = true,
+    Tooltip = "BUILT-IN panel (live paragraph): Map / Gun / Type / Status appear ONLY while a portal or event really exists in the workspace and reset to '-' when it closes. FIXED prediction: the next map (with its gun) stays visible after the event closes, based on the event cycle, and 2 maps are shown when a RandomEvent can be skipped. Updates every 1s.",
     Callback = function(v)
-        if eventPanelGui then eventPanelGui.Enabled = v end
-        if v then StartLoop("EventPanelTick", 1, epUpdate) else StopLoop("EventPanelTick") end
+        if v then
+            StartLoop("EventPanelTick", 1, epUpdate)
+        else
+            StopLoop("EventPanelTick")
+            pcall(function() eventPara:Set({ Content = "Paused." }) end)
+        end
     end,
 })
 -- hook the default (ON) state even if the library does not fire callbacks for defaults
 if Library.Flags == nil or Library.Flags.EventPanel == nil or Library.Flags.EventPanel == true then
-    if eventPanelGui then eventPanelGui.Enabled = true end
     StartLoop("EventPanelTick", 1, epUpdate)
     pcall(epUpdate)
 end
-
-epRefreshBtn.MouseButton1Click:Connect(function()
-    pcall(epUpdate)
-end)
-
-epCloseBtn.MouseButton1Click:Connect(function()
-    if eventPanelGui then eventPanelGui.Enabled = false end
-    StopLoop("EventPanelTick")
-    pcall(function()
-        if eventPanelToggle and eventPanelToggle.Set then eventPanelToggle:Set(false) end
-    end)
-end)
-
--- destroy the panel when the library UI is destroyed
-task.spawn(function()
-    while not Library._destroyed do task.wait(1) end
-    if epDragConn then pcall(function() epDragConn:Disconnect() end) end
-    if eventPanelGui then pcall(function() eventPanelGui:Destroy() end) end
-end)
 
 --// ==========================================================
 --// [V3.7] SUPPLY DETECTOR PANEL (live-workspace method, PERSISTENT CYCLE TIMER)
@@ -834,167 +710,14 @@ local function getSupplyPosition(obj)
     return nil
 end
 
---// panel GUI (drag it anywhere via the title bar)
-local supplyPanelGui = nil
-local spCurType, spCurStuds, spCurStatus, spNextIn
-local spCloseBtn, spRefreshBtn, spDragConn
-
-do
-    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if pg then
-        local old = pg:FindFirstChild("RN51_SupplyPanel")
-        if old then old:Destroy() end
-    end
-
-    supplyPanelGui = Instance.new("ScreenGui")
-    supplyPanelGui.Name = "RN51_SupplyPanel"
-    supplyPanelGui.ResetOnSpawn = false
-    supplyPanelGui.DisplayOrder = 999
-    supplyPanelGui.Enabled = true
-
-    local panel = Instance.new("Frame")
-    panel.Name = "Panel"
-    panel.Size = UDim2.new(0, 270, 0, 166)
-    panel.Position = UDim2.new(1, -285, 0.5, 138)
-    panel.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
-    panel.BorderSizePixel = 0
-    panel.Active = true
-    panel.Parent = supplyPanelGui
-    Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 8)
-    local panelStroke = Instance.new("UIStroke", panel)
-    panelStroke.Color = Color3.fromRGB(70, 70, 80)
-    panelStroke.Thickness = 1
-
-    local titleBar = Instance.new("Frame")
-    titleBar.Name = "TitleBar"
-    titleBar.Size = UDim2.new(1, 0, 0, 32)
-    titleBar.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
-    titleBar.BorderSizePixel = 0
-    titleBar.Parent = panel
-    Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 8)
-
-    local panelTitle = Instance.new("TextLabel")
-    panelTitle.Size = UDim2.new(1, -50, 0, 15)
-    panelTitle.Position = UDim2.new(0, 10, 0, 3)
-    panelTitle.BackgroundTransparency = 1
-    panelTitle.Text = "SUPPLY DETECTOR"
-    panelTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
-    panelTitle.Font = Enum.Font.GothamBold
-    panelTitle.TextSize = 13
-    panelTitle.TextXAlignment = Enum.TextXAlignment.Left
-    panelTitle.Parent = titleBar
-
-    local panelSub = Instance.new("TextLabel")
-    panelSub.Size = UDim2.new(1, -50, 0, 12)
-    panelSub.Position = UDim2.new(0, 10, 0, 17)
-    panelSub.BackgroundTransparency = 1
-    panelSub.Text = "Survive Area 51 | Live Supply Check"
-    panelSub.TextColor3 = Color3.fromRGB(140, 140, 148)
-    panelSub.Font = Enum.Font.Gotham
-    panelSub.TextSize = 10
-    panelSub.TextXAlignment = Enum.TextXAlignment.Left
-    panelSub.Parent = titleBar
-
-    spCloseBtn = Instance.new("TextButton")
-    spCloseBtn.Size = UDim2.new(0, 24, 0, 24)
-    spCloseBtn.Position = UDim2.new(1, -28, 0, 4)
-    spCloseBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
-    spCloseBtn.Text = "X"
-    spCloseBtn.TextColor3 = Color3.fromRGB(255, 120, 120)
-    spCloseBtn.Font = Enum.Font.GothamBold
-    spCloseBtn.TextSize = 12
-    spCloseBtn.BorderSizePixel = 0
-    spCloseBtn.Parent = titleBar
-    Instance.new("UICorner", spCloseBtn).CornerRadius = UDim.new(0, 6)
-
-    local function spSectionHeader(y, text, color)
-        local h = Instance.new("TextLabel")
-        h.Size = UDim2.new(1, -20, 0, 14)
-        h.Position = UDim2.new(0, 10, 0, y)
-        h.BackgroundTransparency = 1
-        h.Text = text
-        h.TextColor3 = color
-        h.Font = Enum.Font.GothamBold
-        h.TextSize = 11
-        h.TextXAlignment = Enum.TextXAlignment.Left
-        h.Parent = panel
-    end
-
-    local function spRow(y, keyText)
-        local k = Instance.new("TextLabel")
-        k.Size = UDim2.new(0, 58, 0, 14)
-        k.Position = UDim2.new(0, 10, 0, y)
-        k.BackgroundTransparency = 1
-        k.Text = keyText
-        k.TextColor3 = Color3.fromRGB(150, 150, 158)
-        k.Font = Enum.Font.Gotham
-        k.TextSize = 11
-        k.TextXAlignment = Enum.TextXAlignment.Left
-        k.Parent = panel
-        local v = Instance.new("TextLabel")
-        v.Size = UDim2.new(1, -84, 0, 14)
-        v.Position = UDim2.new(0, 72, 0, y)
-        v.BackgroundTransparency = 1
-        v.Text = "-"
-        v.TextColor3 = Color3.fromRGB(235, 235, 240)
-        v.Font = Enum.Font.GothamMedium
-        v.TextSize = 11
-        v.TextXAlignment = Enum.TextXAlignment.Left
-        v.TextTruncate = Enum.TextTruncate.AtEnd
-        v.Parent = panel
-        return v
-    end
-
-    spSectionHeader(38, "ACTIVE SUPPLY", Color3.fromRGB(255, 204, 0))
-    spCurType = spRow(56, "Type:")
-    spCurStuds = spRow(72, "Studs:")
-    spCurStatus = spRow(88, "Status:")
-    spNextIn = spRow(104, "Next in:")
-
-    spRefreshBtn = Instance.new("TextButton")
-    spRefreshBtn.Size = UDim2.new(1, -20, 0, 26)
-    spRefreshBtn.Position = UDim2.new(0, 10, 0, 126)
-    spRefreshBtn.BackgroundColor3 = Color3.fromRGB(46, 230, 110)
-    spRefreshBtn.Text = "REFRESH PANEL"
-    spRefreshBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
-    spRefreshBtn.Font = Enum.Font.GothamBold
-    spRefreshBtn.TextSize = 12
-    spRefreshBtn.BorderSizePixel = 0
-    spRefreshBtn.Parent = panel
-    Instance.new("UICorner", spRefreshBtn).CornerRadius = UDim.new(0, 6)
-
-    -- dragging (title bar)
-    local dragging = false
-    local dragStart, startPos = nil, nil
-    titleBar.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = panel.Position
-        end
-    end)
-    titleBar.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end)
-    spDragConn = UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            local delta = input.Position - dragStart
-            panel.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y
-            )
-        end
-    end)
-
-    pcall(function()
-        supplyPanelGui.Parent = LocalPlayer:WaitForChild("PlayerGui", 10)
-    end)
-end
+--// [V3.8] SUPPLY DETECTOR = BUILT-IN LIBRARY PANEL (live Paragraph)
+--// The old custom ScreenGui floating panel is gone: the live status is now
+--// written into a paragraph element below (uses the library's own UI).
+local supplyPara = MainTab:CreateParagraph({
+    Title = "Supply Detector (Live)",
+    Icon = "package",
+    Content = "Scanning for SupplyCrate / SupplyBall...",
+})
 
 --// Status/Time = PERSISTENT CYCLE TIMER (V3.7):
 --//   - starts at 0 the moment a supply spawns (never-seen instance detected)
@@ -1036,61 +759,42 @@ local function spUpdate()
             spFirstSeen[obj] = nil
         end
     end
-    -- Type / Studs describe the supply that is physically on the map now
+    -- [V3.8] everything is written into the BUILT-IN library paragraph
+    local lines = {}
     if #types > 0 then
-        spCurType.Text = table.concat(types, " / ")
-        spCurStuds.Text = bestDist and (math.floor(bestDist) .. " m") or "-"
+        lines[#lines + 1] = "Type: " .. table.concat(types, " / ")
+        lines[#lines + 1] = "Studs: " .. (bestDist and (math.floor(bestDist) .. " m") or "-")
     else
-        spCurType.Text = "-"
-        spCurStuds.Text = "-"
+        lines[#lines + 1] = "Type: -  |  Studs: -"
     end
-    -- Status/Time never goes back to '-' once a spawn was seen: it keeps
-    -- counting until the next supply resets it to 0. "Next in:" shows the
-    -- time left until the expected next spawn (game cycle = 120s).
     if spLastSpawnAt then
         local elapsed = now - spLastSpawnAt
-        spCurStatus.Text = "Spawned " .. epFmt(elapsed) .. " ago"
         local remaining = SUPPLY_SPAWN_INTERVAL - elapsed
-        spNextIn.Text = remaining > 0 and epFmt(remaining) or "Due now!"
+        lines[#lines + 1] = "Status: Spawned " .. epFmt(elapsed) .. " ago"
+        lines[#lines + 1] = "Next in: " .. (remaining > 0 and epFmt(remaining) or "Due now!")
     else
-        spCurStatus.Text = "-"
-        spNextIn.Text = "-"
+        lines[#lines + 1] = "Status: -  |  Next in: -"
     end
+    pcall(function() supplyPara:Set({ Content = table.concat(lines, "\n") }) end)
 end
 
 local supplyPanelToggle = MainTab:CreateToggle({
-    Name = "Show Supply Detector Panel", Icon = "package", Flag = "SupplyPanel", Default = true,
-    Tooltip = "Live workspace check for SupplyCrate / SupplyBall (must contain SupplyScript). Type and Studs (distance from you) show only while a supply is on the map. Status/Time is a PERSISTENT cycle timer: starts at 0 when a supply spawns, KEEPS RUNNING after someone takes it, and only resets to 0 when the next supply spawns. Next in: counts down to the next spawn (cycle = 120s per the game description). Drag it anywhere via the title bar.",
+    Name = "Show Supply Detector (Panel)", Icon = "package", Flag = "SupplyPanel", Default = true,
+    Tooltip = "BUILT-IN panel (live paragraph): live workspace check for SupplyCrate / SupplyBall (must contain SupplyScript). Type and Studs show only while a supply is on the map. Status is a PERSISTENT cycle timer: starts at 0 when a supply spawns, KEEPS RUNNING after someone takes it, resets only when the next supply spawns. Next in: counts down to the next spawn (cycle per the game description). Updates every 0.5s.",
     Callback = function(v)
-        if supplyPanelGui then supplyPanelGui.Enabled = v end
-        if v then StartLoop("SupplyPanelTick", 0.5, spUpdate) else StopLoop("SupplyPanelTick") end
+        if v then
+            StartLoop("SupplyPanelTick", 0.5, spUpdate)
+        else
+            StopLoop("SupplyPanelTick")
+            pcall(function() supplyPara:Set({ Content = "Paused." }) end)
+        end
     end,
 })
 -- hook the default (ON) state even if the library does not fire callbacks for defaults
 if Library.Flags == nil or Library.Flags.SupplyPanel == nil or Library.Flags.SupplyPanel == true then
-    if supplyPanelGui then supplyPanelGui.Enabled = true end
     StartLoop("SupplyPanelTick", 0.5, spUpdate)
     pcall(spUpdate)
 end
-
-spRefreshBtn.MouseButton1Click:Connect(function()
-    pcall(spUpdate)
-end)
-
-spCloseBtn.MouseButton1Click:Connect(function()
-    if supplyPanelGui then supplyPanelGui.Enabled = false end
-    StopLoop("SupplyPanelTick")
-    pcall(function()
-        if supplyPanelToggle and supplyPanelToggle.Set then supplyPanelToggle:Set(false) end
-    end)
-end)
-
--- destroy the panel when the library UI is destroyed
-task.spawn(function()
-    while not Library._destroyed do task.wait(1) end
-    if spDragConn then pcall(function() spDragConn:Disconnect() end) end
-    if supplyPanelGui then pcall(function() supplyPanelGui:Destroy() end) end
-end)
 
 --// TAB: MISC
 --// ==========================================================
@@ -1098,76 +802,29 @@ local MiscTab = Window:CreateTab("Misc", "wrench")
 
 MiscTab:CreateSection("Farm & Combat")
 
---// Auto Farm Money — ORIGINAL KGuestCheatsJ method (no spam, no radius, 1 hit / 0.25s)
+--// Auto Farm Money — [V3.8] MULTI-GUN method: auto-equips ALL guns, then
+--// EVERY gun fires its own InflictTarget packet at every mob (each gun =
+--// its own damage instance, not just the held tool)
 LoopToggle(MiscTab, "Auto Farm Money", "banknote", "AutoFarm",
-    "Original method: hit every mob once per 0.25s", 0.25, function()
+    "MULTI-GUN method: auto-equips all guns from the backpack, then EVERY gun fires its own damage packet at every mob (1 pass / 0.25s)", 0.25, function()
         local char = getChar()
         if not char then return end
-        local tool = char:FindFirstChildOfClass("Tool")
-        if not tool then return end
+        equipAllGuns()
         for _, model in ipairs(Workspace:GetChildren()) do
-            if model:IsA("Model") and model:FindFirstChild("Head")
+            if model:IsA("Model") and model ~= char and model:FindFirstChild("Head")
                 and model:FindFirstChildOfClass("Humanoid") then
                 local humanoid = model:FindFirstChildOfClass("Humanoid")
-                local head = humanoid.Parent.Head
-                pcall(function()
-                    tool.GunScript_Server.InflictTarget:FireServer("Head", humanoid, head, tool, HIT_VECTOR)
-                end)
-            end
-        end
-    end)
-
---// [V3.4] KILL ALL MONSTERS - Murderer-vs-Sheriff (MvS) kill-all method,
---// ported for Area 51: auto-equip a gun, then burst-fire every monster's head.
---// Monster detection = same as Auto Farm Money (workspace models with Head + Humanoid).
-local function killAllMonstersPass(burst)
-    local char = getChar()
-    if not char then return -1 end
-    local tool = char:FindFirstChildOfClass("Tool")
-    if not (tool and tool:FindFirstChild("GunScript_Server")) then
-        tool = getGunTool(nil, false) -- auto-equip step (like MvS equip("gun"))
-        if tool then tool.Parent = char end
-    end
-    if not (tool and tool:FindFirstChild("GunScript_Server")) then return -1 end
-    local count = 0
-    for _, model in ipairs(Workspace:GetChildren()) do
-        if model:IsA("Model") and model ~= char and model:FindFirstChild("Head")
-            and model:FindFirstChildOfClass("Humanoid")
-            and not Players:GetPlayerFromCharacter(model) then
-            local humanoid = model:FindFirstChildOfClass("Humanoid")
-            if humanoid.Health > 0 then
-                local head = model.Head
-                for _ = 1, (burst or 1) do
-                    pcall(function()
-                        tool.GunScript_Server.InflictTarget:FireServer("Head", humanoid, head, tool, HIT_VECTOR)
-                    end)
+                local head = model:FindFirstChild("Head")
+                if humanoid.Health > 0 then
+                    allGunsInflict(humanoid, head)
                 end
-                count += 1
             end
         end
-    end
-    return count
-end
-
-LoopToggle(MiscTab, "Kill All Monsters (MvS)", "sword", "KillAllMonsters",
-    "Murderer-vs-Sheriff method: burst-fire every monster's head every 0.15s (same monsters as Auto Farm Money). Auto-equips a gun.", 0.15, function()
-        killAllMonstersPass(2)
     end)
 
-MiscTab:CreateButton({
-    Name = "Kill All Monsters (Once)", Icon = "sword",
-    Tooltip = "One full MvS burst (8 headshots per monster) on every monster on the map",
-    Callback = function()
-        local n = killAllMonstersPass(8)
-        if n < 0 then
-            notify("No gun found!", "x-circle")
-        elseif n == 0 then
-            notify("No monsters found on the map", "x-circle")
-        else
-            notify("Kill All Monsters: " .. n .. " monsters hit", "check-circle")
-        end
-    end,
-})
+--// [V3.8] Kill All Monsters (MvS) toggle + Kill All Monsters (Once) button
+--// REMOVED - superseded by the multi-gun Kill-Aura (Gun Mods tab) which
+--// auto-equips ALL guns and lets every gun deal its own damage in range.
 
 LoopToggle(MiscTab, "Auto S.M.M Buttons", "zap", "AutoSMM",
     "Auto touch all Defense buttons", 0, function()
@@ -1883,28 +1540,46 @@ local GunTab = Window:CreateTab("Gun Mods", "crosshair")
 
 GunTab:CreateSection("Combat")
 
---// Kill-Aura — ORIGINAL KGuestCheatsJ method (GetPartBoundsInRadius 40, 1 hit / 0.03s)
+--// [V3.8] Kill-Aura — MULTI-GUN method: auto-equips ALL guns from the
+--// backpack, then EVERY gun fires its OWN InflictTarget packet at every
+--// mob inside the range (each gun = its own damage instance, not just the
+--// one held tool). Range slider below, default 40 studs.
+local killAuraRange = 40
+
 local killAuraToggle = LoopToggle(GunTab, "Kill-Aura", "target", "KillAura",
-    "Original method: attack mobs within 40 studs once per 0.03s", 0.03, function()
+    "MULTI-GUN method: auto-equips ALL guns, then every gun deals its own damage to every mob in range (pass every 0.03s). Range = slider below (default 40 studs).", 0.03, function()
         local char = getChar()
-        if not char or not char:FindFirstChildOfClass("Tool") then return end
+        if not char then return end
         local hrp = char:FindFirstChild("HumanoidRootPart")
         if not hrp then return end
-        pcall(function()
-            for _, part in ipairs(Workspace:GetPartBoundsInRadius(hrp.Position, 40)) do
-                local model = part.Parent
-                if model and model:IsA("Model") and model:FindFirstChildOfClass("Humanoid")
-                    and model ~= char then
-                    local humanoid = model:FindFirstChildOfClass("Humanoid")
-                    local head = humanoid.Parent.Head
-                    local tool = char:FindFirstChildOfClass("Tool")
-                    if tool then
-                        tool.GunScript_Server.InflictTarget:FireServer("Head", humanoid, head, tool, HIT_VECTOR)
-                    end
+        equipAllGuns() -- keeps every gun on the character (new pickups too)
+        local range = math.clamp(killAuraRange or 40, 10, 500)
+        local myPos = hrp.Position
+        -- collect each model ONCE (GetPartBoundsInRadius returns many parts per model)
+        local seenModels, targets = {}, {}
+        for _, part in ipairs(Workspace:GetPartBoundsInRadius(myPos, range)) do
+            local model = part.Parent
+            if model and model:IsA("Model") and model ~= char and not seenModels[model] then
+                local humanoid = model:FindFirstChildOfClass("Humanoid")
+                local head = model:FindFirstChild("Head")
+                if humanoid and humanoid.Health > 0 and head then
+                    seenModels[model] = true
+                    targets[#targets + 1] = { hum = humanoid, head = head }
                 end
             end
-        end)
+        end
+        -- EVERY gun fires its own packet at EVERY target (multi-instance)
+        for _, t in ipairs(targets) do
+            allGunsInflict(t.hum, t.head)
+        end
     end)
+
+GunTab:CreateSlider({
+    Name = "Kill Aura Range", Icon = "gauge", Flag = "KillAuraRange",
+    Min = 10, Max = 300, Default = 40, Step = 1,
+    Tooltip = "Kill-Aura attack radius in studs (default 40). Every gun hits every mob inside this range.",
+    Callback = function(v) killAuraRange = v end,
+})
 
 GunTab:CreateKeybind({
     Name = "Kill Aura Hotkey", Icon = "key", Flag = "KillAuraKey",
@@ -2002,13 +1677,19 @@ GunTab:CreateKeybind({
     end,
 })
 
+--// [V3.8 FIX] Equip All Guns (Mobile): keeps every GUN on the character.
+--// The "only 1 gun deals damage" bug is fixed by the multi-gun helpers:
+--// Kill-Aura / Auto Farm fire EVERY gun's own InflictTarget packet
+--// (equipped guns AND backpack guns), not just the held tool.
 LoopToggle(GunTab, "Equip All Guns (Mobile)", "smartphone", "EquipAllMobile",
-    "Auto equip all tools from backpack (for mobile)", 0.1, function()
+    "Auto equip ALL guns from the backpack (for mobile). FIXED: every gun now deals its own damage (multi-gun packets) in Kill-Aura / Auto Farm, not just 1.", 0.1, function()
         local c = getChar()
         local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
         if not c or not bp then return end
         for _, tool in ipairs(bp:GetChildren()) do
-            if tool:IsA("Tool") then tool.Parent = c end
+            if tool:IsA("Tool") and tool:FindFirstChild("GunScript_Server") then
+                tool.Parent = c
+            end
         end
     end)
 
@@ -2477,11 +2158,6 @@ if Window._extraCleanups then
         disconnectSafeRespawn()
         StopLoop("EventPanelTick")
         StopLoop("SupplyPanelTick")
-        StopLoop("KillAllMonsters")
-        if epDragConn then pcall(function() epDragConn:Disconnect() end) epDragConn = nil end
-        if eventPanelGui then pcall(function() eventPanelGui:Destroy() end) end
-        if spDragConn then pcall(function() spDragConn:Disconnect() end) spDragConn = nil end
-        if supplyPanelGui then pcall(function() supplyPanelGui:Destroy() end) end
         if noclipConn then pcall(function() noclipConn:Disconnect() end) noclipConn = nil end
         if infJumpConn then pcall(function() infJumpConn:Disconnect() end) infJumpConn = nil end
         if flyConn then pcall(function() flyConn:Disconnect() end) flyConn = nil end
