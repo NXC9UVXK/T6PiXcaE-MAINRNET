@@ -2,6 +2,8 @@
 --// RO-NETRIUM (English) + Plutonium ports
 --// Ports: Multi Kill Auras, No Cooldown (Plutonium), Skybox,
 --//        Custom Skin (all tools), Hitbox Pickaxe
+--// New: Auto Chase, Kill All Glide
+--//      (Stealer Health / One Hit), Silent Aim Musket, Hitbox Knife, More Skins
 --// All features wrapped in do...end scopes (no local-limit issues)
 --// ============================================================
 local Players = game:GetService("Players")
@@ -723,6 +725,389 @@ do
 	})
 end
 
+--// ---------- KILL ALL (GLIDE PHYSICAL) (separate scope) ----------
+--// MODE 1 Stealer Health (StopSign): turun ke bawah tanah 10-20 studs sesuai
+--//        jangkauan stealer health, 4x hit dari bawah tanah (karakter kita tidak
+--//        terlihat lawan), turun ke bawah tanah lagi lalu ganti player lain,
+--//        diulang terus. Butuh StopSign di Backpack.
+--// MODE 2 One Hit (Use All Tools): turun ke bawah tanah ~30 studs, sejajarkan
+--//        lokasi dengan player tersebut, naik ke atas dekat player lalu
+--//        menyalakan One Hit (semua tool di Backpack), 1x hit lalu turun ke
+--//        bawah tanah lagi dan ganti player lain, diulang terus.
+do
+	local glideSpeed = 70
+	local glideDepth = 12
+	local hitsPerTarget = 4
+	local oneHitDepth = 30
+	local stealerOn = false
+	local oneHitOn = false
+	local glideActive = false
+	local roundBusy = false
+	local preKillPos = nil
+	local preKillChar = nil
+
+	local Combat = nil
+	task.spawn(function()
+		pcall(function() Combat = ReplicatedStorage:WaitForChild("Combat", 15) end)
+	end)
+
+	local function getMyParts()
+		local char = LocalPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		return char, hrp, hum
+	end
+
+	local function findStopSign()
+		local char = LocalPlayer.Character
+		if char then
+			for _, child in ipairs(char:GetChildren()) do
+				if child:IsA("Tool") and child.Name == "StopSign" then return child end
+			end
+		end
+		local backpack = LocalPlayer:FindFirstChild("Backpack")
+		if backpack then
+			for _, child in ipairs(backpack:GetChildren()) do
+				if child:IsA("Tool") and child.Name == "StopSign" then return child end
+			end
+		end
+		return nil
+	end
+
+	local function listTargets(myPos)
+		local list = {}
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= LocalPlayer and player.Character then
+				local torso = player.Character:FindFirstChild("Torso") or player.Character:FindFirstChild("HumanoidRootPart")
+				local humanoid = player.Character:FindFirstChildOfClass("Humanoid")
+				if torso and humanoid and humanoid.Health > 0 then
+					local distance = myPos and (myPos - torso.Position).Magnitude or math.huge
+					table.insert(list, {torso = torso, humanoid = humanoid, distance = distance})
+				end
+			end
+		end
+		table.sort(list, function(a, b) return a.distance < b.distance end)
+		return list
+	end
+
+	--// noclip diri sendiri saat glide bawah tanah (biar bisa menembus tanah)
+	local function setSelfNoclip(state)
+		local char = LocalPlayer.Character
+		if not char then return end
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				pcall(function() part.CanCollide = not state end)
+			end
+		end
+	end
+
+	--// GLIDE PHYSICAL: gerak halus step-by-step, jarak per step kecil supaya
+	--// anti-TP tidak mengembalikan posisi kita ke lokasi yang sesuai
+	local function glideTo(getGoal, getFace, force)
+		glideActive = true
+		local steps = 0
+		while glideActive and steps < 5000 do
+			local hb = RunService.Heartbeat:Wait()
+			steps += 1
+			if not force and not (stealerOn or oneHitOn) then break end
+			local char, hrp, hum = getMyParts()
+			if not (char and hrp and hum and hum.Health > 0) then break end
+			local goal = getGoal()
+			if not goal then break end
+			local delta = goal - hrp.Position
+			local dist = delta.Magnitude
+			if dist <= 0.6 then break end
+			local step = math.min(glideSpeed * hb, dist)
+			local newPos = hrp.Position + delta.Unit * step
+			local face = getFace and getFace()
+			local newCFrame
+			if face then
+				newCFrame = CFrame.new(newPos, face)
+			else
+				newCFrame = CFrame.new(newPos) * (hrp.CFrame - hrp.CFrame.Position)
+			end
+			pcall(function()
+				hrp.CFrame = newCFrame
+				hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+				hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+			end)
+		end
+		glideActive = false
+	end
+
+	--// simpan posisi awal saat kill all dinyalakan (untuk kembali ke posisi saat toggle dimatikan)
+	local function beginKillSession()
+		local char, hrp = getMyParts()
+		if char and hrp then
+			preKillPos = hrp.Position
+			preKillChar = char
+		end
+	end
+
+	--// saat toggle dimatikan: naik kembali ke posisi awal HANYA jika sempat dive
+	--// ke bawah tanah. Kalau tidak pernah dive, tidak ada gerakan otomatis sama sekali.
+	local function finishKillSession()
+		task.spawn(function()
+			for _ = 1, 40 do
+				if not roundBusy and not glideActive then break end
+				task.wait(0.1)
+			end
+			if stealerOn or oneHitOn then return end
+			local char, hrp = getMyParts()
+			if char and hrp and preKillPos and char == preKillChar then
+				if hrp.Position.Y < preKillPos.Y - 4 then
+					glideTo(function()
+						if stealerOn or oneHitOn then return nil end
+						return preKillPos
+					end, nil, true)
+				end
+			end
+			preKillPos = nil
+			preKillChar = nil
+			setSelfNoclip(false)
+		end)
+	end
+
+	MainTab:CreateSection("Kill All (Glide Physical)")
+	MainTab:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "Kill All Stealer: glide 10-20 studs below the ground, 4x hit each player with StopSign from below (your character is hidden), then move to the next player. Need StopSign in Backpack!\nKill All One Hit: glide 30 studs down, align with the player, rise up near them, activate One Hit (all tools), 1x hit, go down again, next player.\nDon't enable both at once (Stealer has priority). When you turn a Kill All toggle OFF, the character automatically returns to your original position (only if it dove underground)"})
+
+	MainTab:CreateToggle({
+		Name = "Kill All - Stealer Glide (StopSign)",
+		Default = false,
+		Flag = "KillAllStealerGlide",
+		Icon = "skull",
+		Tooltip = "Glide underground 10-20 studs, 4x hit per player using StopSign from below the ground, then move to the next player. Need StopSign in Backpack",
+		Callback = function(Value)
+			stealerOn = Value
+			if Value then
+				if not findStopSign() then
+					Notify("Kill All Stealer", "StopSign not found in Backpack! The hits will not work.", 6, "triangle-alert")
+				end
+				setSelfNoclip(true)
+				beginKillSession()
+				Notify("Kill All Stealer", "Stealer Glide: ON (hitting from below the ground)", 6, "skull")
+			else
+				glideActive = false
+				finishKillSession()
+				Notify("Kill All Stealer", "Stealer Glide: OFF", 4, "x")
+			end
+		end,
+	})
+
+	MainTab:CreateSlider({
+		Name = "Stealer Glide Depth",
+		Min = 10,
+		Max = 20,
+		Default = 12,
+		Rounding = 0,
+		Suffix = " studs",
+		Flag = "KillAllStealerDepth",
+		Icon = "arrow-down",
+		Tooltip = "Keep it inside the Stealer Health reach (~14 studs) so the hits still register from below the ground",
+		Callback = function(Value) glideDepth = Value end,
+	})
+
+	MainTab:CreateSlider({
+		Name = "Stealer Hits Per Player",
+		Min = 1,
+		Max = 6,
+		Default = 4,
+		Rounding = 0,
+		Suffix = " hits",
+		Flag = "KillAllStealerHits",
+		Icon = "repeat",
+		Callback = function(Value) hitsPerTarget = Value end,
+	})
+
+	MainTab:CreateToggle({
+		Name = "Kill All - One Hit Glide (Use All Tools)",
+		Default = false,
+		Flag = "KillAllOneHitGlide",
+		Icon = "zap",
+		Tooltip = "Glide 30 studs down, align with the player, rise up near them, activate One Hit (all Backpack tools), 1x hit, then go down and move to the next player",
+		Callback = function(Value)
+			oneHitOn = Value
+			if Value then
+				setSelfNoclip(true)
+				beginKillSession()
+				Notify("Kill All One Hit", "One Hit Glide: ON (rise up near each player, 1x hit with all tools)", 6, "zap")
+			else
+				glideActive = false
+				finishKillSession()
+				Notify("Kill All One Hit", "One Hit Glide: OFF", 4, "x")
+			end
+		end,
+	})
+
+	MainTab:CreateSlider({
+		Name = "One Hit Glide Depth",
+		Min = 20,
+		Max = 40,
+		Default = 30,
+		Rounding = 0,
+		Suffix = " studs",
+		Flag = "KillAllOneHitDepth",
+		Icon = "arrow-down",
+		Callback = function(Value) oneHitDepth = Value end,
+	})
+
+	MainTab:CreateSlider({
+		Name = "Glide Speed",
+		Min = 30,
+		Max = 150,
+		Default = 70,
+		Rounding = 0,
+		Suffix = " studs/s",
+		Flag = "KillAllGlideSpeed",
+		Icon = "gauge",
+		Callback = function(Value) glideSpeed = Value end,
+	})
+
+	local IgnoredItems = {
+		["Drink"] = true, ["Doughnut"] = true, ["Hamburger"] = true, ["Food"] = true, ["Subway"] = true,
+		["KeyCard"] = true, ["BallNChainTool"] = true, ["Broom"] = true, ["BlindFold"] = true,
+		["Rope"] = true, ["Handcuffs (fugitive)"] = true, ["Flashlight"] = true, ["Board"] = true, ["Grab"] = true,
+	}
+
+	--// One Hit (Use All Tools): sama dengan keybind One Hit (F) di Target tab
+	local function runOneHit()
+		local char = LocalPlayer.Character
+		local backpack = LocalPlayer:FindFirstChild("Backpack")
+		if not (char and backpack) then return false end
+		for _, tool in ipairs(backpack:GetChildren()) do
+			if tool:IsA("Tool") and not IgnoredItems[tool.Name] then
+				pcall(function() tool.Parent = char end)
+			end
+		end
+		local activated = 0
+		for _, tool in ipairs(char:GetChildren()) do
+			if tool:IsA("Tool") and not IgnoredItems[tool.Name] then
+				pcall(function() tool:Activate() end)
+				activated += 1
+			end
+		end
+		return activated > 0
+	end
+
+	task.spawn(function()
+		while true do
+			task.wait(0.5)
+			if Library._destroyed then return end
+			if not (stealerOn or oneHitOn) then continue end
+			if roundBusy or glideActive then continue end
+
+			local char, hrp, hum = getMyParts()
+			if not (char and hrp and hum and hum.Health > 0) then continue end
+
+			roundBusy = true
+			setSelfNoclip(true)
+			local handled = 0
+			local targets = listTargets(hrp.Position)
+			for _, target in ipairs(targets) do
+				if not (stealerOn or oneHitOn) then
+					break
+				end
+				if target.humanoid.Health > 0 and target.torso.Parent then
+					handled += 1
+					if stealerOn then
+						--// MODE STEALER: turun ke bawah tanah sesuai jangkauan, lalu hit dari bawah tanah
+						glideTo(function()
+							if not (stealerOn and target.torso.Parent and target.humanoid.Health > 0) then return nil end
+							return target.torso.Position - Vector3.new(0, glideDepth, 0)
+						end, function()
+							if target.torso.Parent then return target.torso.Position end
+							return nil
+						end, false)
+						if not stealerOn then
+							break
+						end
+						for _ = 1, hitsPerTarget do
+							if not stealerOn then break end
+							local c2, h2, hum2 = getMyParts()
+							if not (c2 and h2 and hum2 and hum2.Health > 0) then break end
+							if target.humanoid.Health <= 0 or not target.torso.Parent then break end
+							local weapon = findStopSign()
+							if not weapon then
+								Notify("Kill All Stealer", "StopSign not found in Backpack! Stopping.", 5, "triangle-alert")
+								stealerOn = false
+								break
+							end
+							if Combat then
+								pcall(function()
+									Combat:FireServer(c2, target.torso, weapon)
+								end)
+							end
+							task.wait(0.3)
+						end
+						--// hit selesai: turun ke bawah tanah lagi sebelum ganti player lain
+						if stealerOn then
+							local char3, hrp3 = getMyParts()
+							if char3 and hrp3 then
+								local deeper = hrp3.Position - Vector3.new(0, 3, 0)
+								glideTo(function() return deeper end, nil, false)
+							end
+							task.wait(0.15)
+						else
+							break
+						end
+					elseif oneHitOn then
+						--// MODE ONE HIT: turun ~30 studs, sejajarkan lokasi player, naik ke atas dekat player
+						glideTo(function()
+							if not (oneHitOn and target.torso.Parent and target.humanoid.Health > 0) then return nil end
+							return target.torso.Position - Vector3.new(0, oneHitDepth, 0)
+						end, nil, false)
+						if not oneHitOn then
+							break
+						end
+						glideTo(function()
+							if not (oneHitOn and target.torso.Parent and target.humanoid.Health > 0) then return nil end
+							return target.torso.Position + Vector3.new(0, 1, 0)
+						end, function()
+							if target.torso.Parent then return target.torso.Position end
+							return nil
+						end, false)
+						if not oneHitOn then
+							break
+						end
+						task.wait(0.2)
+						pcall(function()
+							if not runOneHit() then
+								Notify("Kill All One Hit", "No weapons in Backpack to activate!", 5, "triangle-alert")
+							end
+						end)
+						--// 1x hit selesai: turun ke bawah tanah lagi sebelum ganti player lain
+						task.wait(0.5)
+						glideTo(function()
+							if not oneHitOn then return nil end
+							local c4, h4 = getMyParts()
+							if not h4 then return nil end
+							return h4.Position - Vector3.new(0, oneHitDepth, 0)
+						end, nil, false)
+						task.wait(0.15)
+						if not oneHitOn then
+							break
+						end
+					end
+				end
+			end
+			if handled > 0 then
+				Notify("Kill All", "Round complete: " .. handled .. " player(s) attacked. Repeating...", 4, "skull")
+			end
+			task.wait(1)
+			roundBusy = false
+		end
+	end)
+
+	table.insert(Window._extraCleanups, function()
+		stealerOn = false
+		oneHitOn = false
+		glideActive = false
+		preKillPos = nil
+		preKillChar = nil
+		setSelfNoclip(false)
+	end)
+end
+
 --// ---------- [PORT] HITBOX PICKAXE (below Stealer Health) ----------
 do
 	local enabled = false
@@ -830,6 +1215,123 @@ do
 
 	table.insert(Window._extraCleanups, function()
 		enabled = false
+	end)
+end
+
+--// ---------- HITBOX KNIFE (separate scope) ----------
+--// Perbesar hitbox lawan (local) supaya lemparan Knife lebih mudah kena
+--// + memunculkan box hitbox di lawan. Jangan set terlalu besar, kalau
+--// kebesaran hit tidak akan ter-register oleh server!
+do
+	local knifeHitboxOn = false
+	local knifeHitboxSize = 3
+	local originalHRP = {}   -- [hrp] = {size, cancollide}
+	local adornments = {}    -- [player] = BoxHandleAdornment
+
+	local function removeBox(player)
+		local ad = adornments[player]
+		if ad then
+			pcall(function() ad:Destroy() end)
+			adornments[player] = nil
+		end
+	end
+
+	local function restoreHRP(player)
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp and originalHRP[hrp] then
+			pcall(function()
+				hrp.Size = originalHRP[hrp].size
+				hrp.CanCollide = originalHRP[hrp].cancollide
+			end)
+			originalHRP[hrp] = nil
+		end
+		removeBox(player)
+	end
+
+	local function applyHitbox(player)
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp then return end
+		if not originalHRP[hrp] then
+			originalHRP[hrp] = {size = hrp.Size, cancollide = hrp.CanCollide}
+		end
+		local size = math.clamp(knifeHitboxSize, 2, 6)
+		pcall(function()
+			hrp.Size = Vector3.new(size, size, size)
+			hrp.CanCollide = false
+		end)
+		local box = adornments[player]
+		if not box or not box.Parent then
+			removeBox(player)
+			box = Instance.new("BoxHandleAdornment")
+			box.Name = "RNET_KnifeHitbox"
+			box.Adornee = hrp
+			box.Size = Vector3.new(size, size, size)
+			box.Color3 = Color3.fromRGB(255, 60, 60)
+			box.Transparency = 0.65
+			box.ZIndex = 2
+			box.AlwaysOnTop = true
+			box.Parent = hrp
+			adornments[player] = box
+		else
+			pcall(function() box.Size = Vector3.new(size, size, size) end)
+		end
+	end
+
+	local function restoreAll()
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= LocalPlayer then restoreHRP(player) end
+		end
+		originalHRP = {}
+	end
+
+	MainTab:CreateToggle({
+		Name = "Hitbox Knife (Throw)",
+		Default = false,
+		Flag = "KnifeHitboxToggle",
+		Icon = "square-dashed",
+		Tooltip = "Expands enemy hitbox for knife throws + shows the hitbox box. Don't set the size too big or hits won't register!",
+		Callback = function(Value)
+			knifeHitboxOn = Value
+			if not Value then restoreAll() end
+			Notify("Hitbox Knife", Value and "Hitbox Knife: ON (don't set the size too big!)" or "Hitbox Knife: OFF", 5, Value and "square-dashed" or "x")
+		end,
+	})
+
+	MainTab:CreateSlider({
+		Name = "Knife Hitbox Size",
+		Min = 2,
+		Max = 6,
+		Default = 3,
+		Rounding = 1,
+		Suffix = " studs",
+		Flag = "KnifeHitboxSize",
+		Icon = "ruler",
+		Tooltip = "Keep it small! Too big = the server rejects the hit",
+		Callback = function(Value) knifeHitboxSize = Value end,
+	})
+
+	task.spawn(function()
+		while true do
+			task.wait(0.5)
+			if Library._destroyed then return end
+			if knifeHitboxOn then
+				for _, player in ipairs(Players:GetPlayers()) do
+					if player ~= LocalPlayer then applyHitbox(player) end
+				end
+			end
+		end
+	end)
+
+	Players.PlayerRemoving:Connect(function(player)
+		if Library._destroyed then return end
+		removeBox(player)
+	end)
+
+	table.insert(Window._extraCleanups, function()
+		knifeHitboxOn = false
+		restoreAll()
 	end)
 end
 
@@ -1343,6 +1845,40 @@ do
 		hl.OutlineTransparency = 0
 	end
 
+	--// ===== STYLES TAMBAHAN (more skins for all tools) =====
+	local STYLE_ORDER = {
+		"Gold Luxury", "Red Neon", "Toxic Green", "Ice White", "Purple Haze",
+		"Blue Electric", "Orange Blaze", "Pink Candy",
+	}
+	local STYLE_DEFS = {
+		["Gold Luxury"] = {color = Color3.fromRGB(255, 200, 60), material = Enum.Material.Metal},
+		["Red Neon"] = {color = Color3.fromRGB(255, 40, 40), material = Enum.Material.Neon},
+		["Toxic Green"] = {color = Color3.fromRGB(60, 255, 80), material = Enum.Material.Neon},
+		["Ice White"] = {color = Color3.fromRGB(205, 240, 255), material = Enum.Material.Glass},
+		["Purple Haze"] = {color = Color3.fromRGB(170, 60, 255), material = Enum.Material.Neon},
+		["Blue Electric"] = {color = Color3.fromRGB(40, 120, 255), material = Enum.Material.Neon},
+		["Orange Blaze"] = {color = Color3.fromRGB(255, 120, 20), material = Enum.Material.Neon},
+		["Pink Candy"] = {color = Color3.fromRGB(255, 105, 180), material = Enum.Material.Neon},
+	}
+
+	local function applyStyleSkin(tool, style)
+		task.wait(0.05)
+		for _, part in ipairs(tool:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part:SetAttribute("Rainbow", nil)
+				part.Color = style.color
+				part.Material = style.material
+				if part:IsA("MeshPart") then part.TextureID = "" end
+			end
+		end
+		local hl = tool:FindFirstChildOfClass("Highlight") or Instance.new("Highlight", tool)
+		hl.DepthMode = Enum.HighlightDepthMode.Occluded
+		hl.FillColor = style.color
+		hl.FillTransparency = 1
+		hl.OutlineColor = style.color
+		hl.OutlineTransparency = 0
+	end
+
 	local function startRainbow()
 		if rainbowThread then return end
 		rainbowThread = task.spawn(function()
@@ -1375,10 +1911,10 @@ do
 		Name = "Select Custom Skins",
 		Icon = "palette",
 		Flag = "CustomSkinMultiDropdown",
-		Options = {"Rainbow", "Black Neon", "Reset Default"},
+		Options = {"Rainbow", "Black Neon", "Gold Luxury", "Red Neon", "Toxic Green", "Ice White", "Purple Haze", "Blue Electric", "Orange Blaze", "Pink Candy", "Reset Default"},
 		Default = {},
 		Placeholder = "None selected",
-		Tooltip = "Applies to all supported tools (see ESP Tools list)",
+		Tooltip = "11 skin styles, applies to all supported tools (see ESP Tools list)",
 		Callback = function(list) selectedStyles = list or {} end,
 	})
 
@@ -1390,11 +1926,11 @@ do
 				Notify("Custom Skin", "Please select a skin style first!", 5, "triangle-alert")
 				return
 			end
-			local hasReset, hasBlack, hasRainbow = false, false, false
+			local selectedSet = {}
+			local hasRainbow = false
 			for _, s in ipairs(selectedStyles) do
-				if s == "Reset Default" then hasReset = true
-				elseif s == "Black Neon" then hasBlack = true
-				elseif s == "Rainbow" then hasRainbow = true end
+				selectedSet[s] = true
+				if s == "Rainbow" then hasRainbow = true end
 			end
 
 			rainbowActive = false
@@ -1404,9 +1940,18 @@ do
 				rainbowActive = true
 				startRainbow()
 				applied = "Rainbow"
-			elseif hasBlack then
-				eachTool(blackSkin)
-				applied = "Black Neon"
+			else
+				for _, styleName in ipairs(STYLE_ORDER) do
+					if selectedSet[styleName] then
+						eachTool(function(tool) applyStyleSkin(tool, STYLE_DEFS[styleName]) end)
+						applied = styleName
+						break
+					end
+				end
+				if applied == "Reset Default" and selectedSet["Black Neon"] then
+					eachTool(blackSkin)
+					applied = "Black Neon"
+				end
 			end
 			Notify("Custom Skin", "Skin '" .. applied .. "' executed on " .. count .. " tool(s).", 6, "check")
 		end,
@@ -2404,6 +2949,270 @@ do
 	end)
 end
 
+--// ---------- MUSKET SILENT AIM (separate scope + cleanup) ----------
+--// Pilih target + Execute: ESP akan muncul di player target.
+--// Tekan T (PC) / tombol Aim (Mobile) dulu untuk mode bidik, lalu tembak -
+--// silent aim akan menaruh peluru di player target tersebut.
+--// Path musket: workspace.RonetriumV4.Musket (GunEvent + ShootKey)
+do
+	local silentAimOn = false
+	local selectedAimName = "None"
+	local selectedPlayer = nil
+	local targetPart = nil
+	local GunEvent = nil
+	local ShootKey = nil
+	local hookInstalled = false
+	local espHighlight = nil
+	local espBillboard = nil
+	local espRespawnConn = nil
+
+	--// resolve path musket di background (tidak membuat load lambat kalau beda game)
+	task.spawn(function()
+		pcall(function()
+			local r4 = Workspace:WaitForChild("RonetriumV4", 60)
+			local musket = r4 and r4:WaitForChild("Musket", 60)
+			if musket then
+				GunEvent = musket:WaitForChild("GunEvent", 60)
+				ShootKey = musket:WaitForChild("ShootKey", 60)
+			end
+		end)
+	end)
+
+	local function getTargetPart()
+		if not selectedPlayer then return nil end
+		local char = selectedPlayer.Character
+		if not char then return nil end
+		local head = char:FindFirstChild("Head")
+		local torso = char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso")
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+		return head or torso or hrp
+	end
+
+	--// ESP target silent aim
+	local function clearAimESP()
+		if espHighlight then
+			pcall(function() espHighlight:Destroy() end)
+			espHighlight = nil
+		end
+		if espBillboard then
+			pcall(function() espBillboard:Destroy() end)
+			espBillboard = nil
+		end
+		if espRespawnConn then
+			pcall(function() espRespawnConn:Disconnect() end)
+			espRespawnConn = nil
+		end
+	end
+
+	local function attachAimESP(player)
+		clearAimESP()
+		selectedPlayer = player
+		if not player then return end
+		local char = player.Character
+		if not char then return end
+		if char:FindFirstChild("RNET_SilentAim_HL") then char.RNET_SilentAim_HL:Destroy() end
+
+		espHighlight = Instance.new("Highlight")
+		espHighlight.Name = "RNET_SilentAim_HL"
+		espHighlight.FillColor = Color3.fromRGB(255, 40, 40)
+		espHighlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+		espHighlight.FillTransparency = 0.55
+		espHighlight.OutlineTransparency = 0
+		espHighlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		espHighlight.Adornee = char
+		espHighlight.Parent = char
+
+		local head = char:FindFirstChild("Head")
+		if head then
+			espBillboard = Instance.new("BillboardGui")
+			espBillboard.Name = "RNET_SilentAim_GUI"
+			espBillboard.Adornee = head
+			espBillboard.Size = UDim2.new(0, 160, 0, 18)
+			espBillboard.StudsOffset = Vector3.new(0, 3.6, 0)
+			espBillboard.AlwaysOnTop = true
+			espBillboard.ResetOnSpawn = false
+			espBillboard.Parent = head
+			local label = Instance.new("TextLabel")
+			label.Size = UDim2.new(1, 0, 1, 0)
+			label.BackgroundTransparency = 1
+			label.Text = "[Silent Aim] " .. player.Name
+			label.TextColor3 = Color3.fromRGB(255, 60, 60)
+			label.TextStrokeTransparency = 0
+			label.Font = Enum.Font.GothamBold
+			label.TextSize = 12
+			label.Parent = espBillboard
+		end
+
+		espRespawnConn = player.CharacterAdded:Connect(function(c)
+			if Library._destroyed then return end
+			task.wait(0.6)
+			if selectedPlayer == player then attachAimESP(player) end
+		end)
+	end
+
+	local function getPlayerNames()
+		local names = {}
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= LocalPlayer then table.insert(names, plr.Name) end
+		end
+		return names
+	end
+
+	Target:CreateSection("Musket Silent Aim")
+	Target:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "Pick a target + press Execute, ESP will appear on the target player.\nPress T (PC) / Aim button (Mobile) first to enter aim mode, then shoot - the silent aim will place the bullet on the target player.\nMusket path: workspace.RonetriumV4.Musket"})
+
+	local AimTargetDropdown = Target:CreateDropdown({
+		Name = "Select Silent Aim Target",
+		Options = getPlayerNames(),
+		Default = "None",
+		Flag = "MusketSilentAimTarget",
+		Icon = "crosshair",
+		Callback = function(option) selectedAimName = option or "None" end,
+	})
+
+	Target:CreateButton({
+		Name = "Refresh Silent Aim List",
+		Icon = "refresh-cw",
+		Callback = function()
+			pcall(function() AimTargetDropdown:Refresh(getPlayerNames()) end)
+			Notify("Silent Aim", "Player list refreshed", 4, "refresh-cw")
+		end,
+	})
+
+	Target:CreateButton({
+		Name = "Execute Silent Aim Target",
+		Icon = "locate-fixed",
+		Tooltip = "Lock silent aim + ESP to the selected player (select None to clear)",
+		Callback = function()
+			if not selectedAimName or selectedAimName == "None" or selectedAimName == "" then
+				clearAimESP()
+				selectedPlayer = nil
+				targetPart = nil
+				Notify("Silent Aim", "Target cleared", 4, "x")
+				return
+			end
+			local player = Players:FindFirstChild(selectedAimName)
+			if not player or player == LocalPlayer then
+				Notify("Silent Aim", "Player not found! Use Refresh Silent Aim List first.", 5, "triangle-alert")
+				return
+			end
+			attachAimESP(player)
+			targetPart = getTargetPart()
+			local mode = hookInstalled and "hook mode" or "fallback mode"
+			Notify("Silent Aim", "Target locked: " .. player.Name .. " (" .. mode .. ")", 6, "locate-fixed")
+		end,
+	})
+
+	Target:CreateToggle({
+		Name = "Enable Silent Aim Musket",
+		Default = false,
+		Flag = "MusketSilentAimToggle",
+		Icon = "target",
+		Tooltip = "Aim with T (PC) / Aim button (Mobile), then shoot - the shot lands on the locked target",
+		Callback = function(Value)
+			silentAimOn = Value
+			Notify("Silent Aim", Value and "Silent Aim Musket: ON" or "Silent Aim Musket: OFF", 5, Value and "target" or "x")
+		end,
+	})
+
+	--// update posisi part target (target bisa respawn / pindah)
+	task.spawn(function()
+		while true do
+			task.wait(0.2)
+			if Library._destroyed then return end
+			targetPart = getTargetPart()
+		end
+	end)
+
+	--// HOOK UTAMA: redirect GunEvent:FireServer("Hit", ...) ke player target
+	task.spawn(function()
+		if type(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" then
+			Notify("Silent Aim", "hookmetamethod not supported - fallback mode will be used (double shot possible)", 7, "triangle-alert")
+			return
+		end
+		local ok = pcall(function()
+			local oldNamecall
+			oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+				local method = getnamecallmethod()
+				if method == "FireServer" and self == GunEvent and silentAimOn then
+					local args = {...}
+					if args[1] == "Hit" and targetPart and targetPart.Parent then
+						local char = LocalPlayer.Character
+						local head = char and char:FindFirstChild("Head")
+						local startPos = head and head.Position or targetPart.Position
+						local hitPos = targetPart.Position
+						local normal = hitPos - startPos
+						if normal.Magnitude > 0.001 then normal = normal.Unit else normal = Vector3.new(0, 1, 0) end
+						args[3] = targetPart
+						args[4] = hitPos
+						args[5] = normal
+						args[6] = {
+							Start = startPos,
+							Offset = CFrame.new(targetPart.Position):ToObjectSpace(CFrame.new(hitPos)),
+						}
+						return oldNamecall(self, unpack(args))
+					end
+				end
+				return oldNamecall(self, ...)
+			end))
+		end)
+		if ok then
+			hookInstalled = true
+		else
+			Notify("Silent Aim", "Hook failed - fallback mode will be used (double shot possible)", 7, "triangle-alert")
+		end
+	end)
+
+	--// FALLBACK (tanpa hook): saat Musket activated + Aiming, kirim tembakan
+	--// sendiri ke target pakai ShootKey + GunEvent (tembakan bisa dobel)
+	local function fireSilentShot()
+		if not (silentAimOn and GunEvent and ShootKey and targetPart and targetPart.Parent) then return false end
+		local char = LocalPlayer.Character
+		if not char or char:GetAttribute("GunReload") then return false end
+		if not char:GetAttribute("Aiming") then return false end
+		local tool = char:FindFirstChild("Musket")
+		if not tool or not tool:GetAttribute("Loaded") then return false end
+		pcall(function()
+			local key = ShootKey:InvokeServer()
+			local head = char:FindFirstChild("Head")
+			local startPos = head and head.Position or targetPart.Position
+			local hitPos = targetPart.Position
+			local normal = hitPos - startPos
+			if normal.Magnitude > 0.001 then normal = normal.Unit else normal = Vector3.new(0, 1, 0) end
+			GunEvent:FireServer("Hit", key, targetPart, hitPos, normal, {
+				Start = startPos,
+				Offset = CFrame.new(targetPart.Position):ToObjectSpace(CFrame.new(hitPos)),
+			})
+		end)
+		return true
+	end
+
+	task.spawn(function()
+		while true do
+			task.wait(0.5)
+			if Library._destroyed then return end
+			if not hookInstalled then
+				local char = LocalPlayer.Character
+				local tool = char and char:FindFirstChild("Musket")
+				if tool and not tool:GetAttribute("RNET_SilentAimHooked") then
+					pcall(function()
+						tool:SetAttribute("RNET_SilentAimHooked", true)
+						tool.Activated:Connect(function()
+							task.wait(0.08)
+							pcall(fireSilentShot)
+						end)
+					end)
+				end
+			end
+		end
+	end)
+
+	table.insert(Window._extraCleanups, function()
+		silentAimOn = false
+		clearAimESP()
+	end)
+end
+
 Target:CreateSection("Player menu")
 pcall(function() Workspace.FallenPartsDestroyHeight = -50000 end)
 
@@ -2493,6 +3302,99 @@ do
 				end
 			end
 		end)
+	end)
+end
+
+--// ---------- AUTO CHASE (separate scope) ----------
+--// Deteksi player terdekat, kalau ada di sekitar (dalam jarak trigger)
+--// akan teleport ke belakang player tersebut. Jarak teleport dibuat kecil
+--// supaya anti-TP tidak mengembalikan kita ke lokasi yang sesuai.
+do
+	local chaseOn = false
+	local behindDistance = 3
+	local triggerDistance = 12
+	local lastChase = 0
+
+	local function getNearestTarget(myPos)
+		local best, bestDist = nil, math.huge
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= LocalPlayer and player.Character then
+				local thrp = player.Character:FindFirstChild("HumanoidRootPart") or player.Character:FindFirstChild("Torso")
+				local thum = player.Character:FindFirstChildOfClass("Humanoid")
+				if thrp and thum and thum.Health > 0 then
+					local d = (myPos - thrp.Position).Magnitude
+					if d < bestDist then
+						bestDist = d
+						best = thrp
+					end
+				end
+			end
+		end
+		return best, bestDist
+	end
+
+	Target:CreateSection("Auto Chase")
+	Target:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "Detects the nearest player, if they are inside the trigger range it teleports you right behind them (facing their back).\nKeep the distances small - teleport too far and the anti-cheat returns you to your old position."})
+
+	Target:CreateToggle({
+		Name = "Auto Chase (Behind Nearest Player)",
+		Default = false,
+		Flag = "AutoChaseToggle",
+		Icon = "footprints",
+		Tooltip = "Follows the nearest player by teleporting a few studs behind them",
+		Callback = function(Value)
+			chaseOn = Value
+			Notify("Auto Chase", Value and "Auto Chase: ON" or "Auto Chase: OFF", 5, Value and "footprints" or "x")
+		end,
+	})
+
+	Target:CreateSlider({
+		Name = "Chase Behind Distance",
+		Min = 2,
+		Max = 6,
+		Default = 3,
+		Rounding = 1,
+		Suffix = " studs",
+		Flag = "AutoChaseBehind",
+		Icon = "move-horizontal",
+		Callback = function(Value) behindDistance = Value end,
+	})
+
+	Target:CreateSlider({
+		Name = "Chase Trigger Range",
+		Min = 5,
+		Max = 25,
+		Default = 12,
+		Rounding = 0,
+		Suffix = " studs",
+		Flag = "AutoChaseTrigger",
+		Icon = "radar",
+		Tooltip = "Only chase if the nearest player is inside this range (keep it small so the anti-cheat is happy)",
+		Callback = function(Value) triggerDistance = Value end,
+	})
+
+	task.spawn(function()
+		while true do
+			task.wait(0.35)
+			if Library._destroyed then return end
+			if chaseOn then
+				pcall(function()
+					local char = LocalPlayer.Character
+					local hrp = char and char:FindFirstChild("HumanoidRootPart")
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					if not (char and hrp and hum and hum.Health > 0) then return end
+					local torso, dist = getNearestTarget(hrp.Position)
+					if not torso or dist > triggerDistance then return end
+					if tick() - lastChase < 0.25 then return end
+					lastChase = tick()
+					--// teleport kecil: beberapa studs di belakang player, menghadap ke player
+					local behindPos = torso.Position - (torso.CFrame.LookVector * behindDistance) + Vector3.new(0, 0.25, 0)
+					hrp.CFrame = CFrame.new(behindPos, Vector3.new(torso.Position.X, behindPos.Y, torso.Position.Z))
+					hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+					hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+				end)
+			end
+		end
 	end)
 end
 
