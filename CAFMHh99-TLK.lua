@@ -2,8 +2,10 @@
 --// RO-NETRIUM (English) + Plutonium ports
 --// Ports: Multi Kill Auras, No Cooldown (Plutonium), Skybox,
 --//        Custom Skin (all tools), Hitbox Pickaxe
---// New: Auto Chase, Kill All Glide
---//      (Stealer Health / One Hit), Silent Aim Musket, Hitbox Knife, More Skins
+--// New: Auto Chase, Kill All (Stealer Health - StopSign), Auto Shoot Musket,
+--//      Auto Heal (Stealer Method), Hitbox Knife + Auto Throw Knife, More Skins
+--// V5: Kill All noclip ON/OFF, STAT panel = built-in Quick Bar style,
+--//      Guide tab (all info), skip unkillable target (auto switch)
 --// All features wrapped in do...end scopes (no local-limit issues)
 --// ============================================================
 local Players = game:GetService("Players")
@@ -56,7 +58,7 @@ end)
 Notify("Maintenance", "Download Assets, Please Wait......", 10, "download")
 
 --// Bypass Anti-cheat (boot)
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/poXYYMoY-Bypass.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/fJoKiecq-LOCALRNET/refs/heads/main/mecCbdQx-bypass.lua"))()
 task.wait(1)
 loadstring(game:HttpGet("https://raw.githubusercontent.com/c00lhaxOFFICAL/GrayScriptsAntiCheatRemoverV2LITE/refs/heads/main/GrayGrayGray"))()
 task.wait(10)
@@ -259,12 +261,33 @@ local Bypass = Window:CreateTab("Anti Cheat Bypass", "shield-alert")
 local Team = Window:CreateTab("Team & Esp", "users")
 local Other = Window:CreateTab("Scripts & Teleport", "wrench")
 local Target = Window:CreateTab("Target & Player", "crosshair")
+local Guide = Window:CreateTab("Guide", "book-open")
+
+--// ==========================================================
+--// GUIDE TAB (all info paragraphs, condensed, gathered here)
+--// ==========================================================
+Guide:CreateSection("Attack")
+Guide:CreateParagraph({Title = "Main Script", Icon = "info", Content = "Kill Aura, Stealer Health (V2) & Auto Heal are working now.\nOne Hit keybind (F) is in the Target & Player tab."})
+Guide:CreateParagraph({Title = "Kill All (Stealer Health)", Icon = "skull", Content = "Glides straight to the nearest player and attacks with the Stealer Health (StopSign) method until dead, then moves to the next player. Noclip is ON the whole time Kill All is active (passes through walls) and turns OFF when Kill All is disabled.\nNeeds StopSign in Backpack - checked before running: if missing, Kill All will not run + notification.\nIf the target's health doesn't drop, the target is SKIPPED and Kill All immediately switches to another player (skipped targets are retried after 45 seconds).\nThe KILL ALL STAT panel (built-in Quick Bar style) shows Player / Distance / Health / Status live; drag the header to move it, click it to collapse."})
+Guide:CreateParagraph({Title = "Kill Auras (Multi-Select)", Icon = "info", Content = "Pick one or more auras, then enable the toggle. The matching tool must be equipped."})
+Guide:CreateSection("Warnings")
+Guide:CreateParagraph({Title = "Tool Spam", Icon = "shield-alert", Content = "Don't spam your tool / use auto click - can get banned!"})
+Guide:CreateParagraph({Title = "Anti Cheat", Icon = "shield-alert", Content = "Some anti cheats are not bypassed properly, so be careful."})
+Guide:CreateParagraph({Title = "Teleport Conflicts", Icon = "info", Content = "If you use an Anti TP / WalkSpeed script you can't use Click TP and other TPs."})
+Guide:CreateSection("Buffer & Modifier")
+Guide:CreateParagraph({Title = "WalkSpeed / JumpPower", Icon = "info", Content = "Several Anti Cheat Bypass types exist (just choose one):\n- Cframe & Randomization Method = recommended\n- Hookmethod = not recommended"})
+Guide:CreateSection("Scripts & Teleport")
+Guide:CreateParagraph({Title = "Script Tool", Icon = "info", Content = "All the listed scripts support this game."})
+Guide:CreateParagraph({Title = "Teleporter", Icon = "info", Content = "Make sure your character is on the ground (hovering = you die to the anti-fly detection).\nTeleport duration to reach the destination is 7 seconds."})
+Guide:CreateSection("Target & Player")
+Guide:CreateParagraph({Title = "Choose Target", Icon = "info", Content = "Choose your target (ESP only, does not include teleport), use teleport to reach them, then kill with the keybind or auto kill toggle. Refresh the username target if a new player joins.\nOne Hit needs more weapons: 3-5 weapons for one-hit kills."})
+Guide:CreateParagraph({Title = "Musket Auto Shoot", Icon = "info", Content = "Pick a target + press Execute: ESP appears on the target player (auto shoot prioritizes this target).\nHold the Musket and make sure it is in shoot/fire mode, then enable Auto Shoot - it fires automatically at the target (or the nearest enemy) within the set range. Auto reload included."})
+Guide:CreateParagraph({Title = "Auto Chase", Icon = "info", Content = "Detects the nearest player; if they are inside the trigger range it teleports you right behind them (facing their back).\nKeep the distances small - teleport too far and the anti-cheat returns you to your old position."})
 
 --// ==========================================================
 --// ATTACK TAB
 --// ==========================================================
 MainTab:CreateSection("Main Script Toggle")
-MainTab:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "Kill Aura, Stealer Health (V2) & Auto Heal Working Now, Keybind One Hit (F) moved to the target tab"})
 
 --// ---------- KILL AURA V1 (separate scope) ----------
 do
@@ -725,26 +748,29 @@ do
 	})
 end
 
---// ---------- KILL ALL (GLIDE PHYSICAL) (separate scope) ----------
---// MODE 1 Stealer Health (StopSign): turun ke bawah tanah 10-20 studs sesuai
---//        jangkauan stealer health, 4x hit dari bawah tanah (karakter kita tidak
---//        terlihat lawan), turun ke bawah tanah lagi lalu ganti player lain,
---//        diulang terus. Butuh StopSign di Backpack.
---// MODE 2 One Hit (Use All Tools): turun ke bawah tanah ~30 studs, sejajarkan
---//        lokasi dengan player tersebut, naik ke atas dekat player lalu
---//        menyalakan One Hit (semua tool di Backpack), 1x hit lalu turun ke
---//        bawah tanah lagi dan ganti player lain, diulang terus.
+--// ---------- KILL ALL (STEALER HEALTH - STOPSIGN) (separate scope) ----------
+--// Langsung glide ke player terdekat (TANPA turun ke bawah tanah), lalu
+--// serang pakai method Stealer Health (StopSign) sampai player mati, lanjut
+--// ke player berikutnya. Butuh StopSign di Backpack (dicek SEBELUM kill all
+--// dijalankan; kalau tidak ada, kill all tidak jalan + notifikasi).
+--// Kalau darah target tidak berkurang -> target di-SKIP dan langsung ganti
+--// ke player lain (target yang di-skip dicoba lagi setelah 45 detik).
+--// NOCLIP: aktif selama Kill All ON (bisa nembus tembok), otomatis OFF
+--// (collision kembali normal) saat Kill All dimatikan.
+--// Panel KILL ALL STAT (bisa digeser) menampilkan target, jarak, health,
+--// dan status kill all secara live (Go to player target / Attack player /
+--// Standby), dan jadi "-" saat kill all dimatikan.
 do
 	local glideSpeed = 70
-	local glideDepth = 12
-	local hitsPerTarget = 4
-	local oneHitDepth = 30
-	local stealerOn = false
-	local oneHitOn = false
+	local ATTACK_RANGE = 14.4   -- jangkauan method Stealer Health (StopSign)
+	local STANDOFF = 9          -- berhenti glide di jarak ini (di dalam range)
+	local UNHITTABLE_HITS = 5   -- darah tidak berkurang setelah N hit -> skip & ganti target
+	local killAllOn = false
 	local glideActive = false
-	local roundBusy = false
-	local preKillPos = nil
-	local preKillChar = nil
+	local currentTarget = nil   -- Player yang sedang ditarget kill all
+	local statStatus = "-"
+	local SKIP_EXPIRE = 45      -- target yang di-skip dicoba lagi setelah 45 detik
+	local skipList = {}         -- [player] = tick() kedaluwarsa skip
 
 	local Combat = nil
 	task.spawn(function()
@@ -765,7 +791,7 @@ do
 				if child:IsA("Tool") and child.Name == "StopSign" then return child end
 			end
 		end
-		local backpack = LocalPlayer:FindFirstChild("Backpack")
+		local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
 		if backpack then
 			for _, child in ipairs(backpack:GetChildren()) do
 				if child:IsA("Tool") and child.Name == "StopSign" then return child end
@@ -774,15 +800,27 @@ do
 		return nil
 	end
 
+	--// target yang pernah di-SKIP (darah tidak pernah berkurang) tidak
+	--// dipilih lagi sampai waktunya habis (SKIP_EXPIRE detik)
+	local function isSkipped(player)
+		local exp = skipList[player]
+		if not exp then return false end
+		if tick() >= exp then
+			skipList[player] = nil
+			return false
+		end
+		return true
+	end
+
 	local function listTargets(myPos)
 		local list = {}
 		for _, player in ipairs(Players:GetPlayers()) do
 			if player ~= LocalPlayer and player.Character then
 				local torso = player.Character:FindFirstChild("Torso") or player.Character:FindFirstChild("HumanoidRootPart")
 				local humanoid = player.Character:FindFirstChildOfClass("Humanoid")
-				if torso and humanoid and humanoid.Health > 0 then
+				if torso and humanoid and humanoid.Health > 0 and not isSkipped(player) then
 					local distance = myPos and (myPos - torso.Position).Magnitude or math.huge
-					table.insert(list, {torso = torso, humanoid = humanoid, distance = distance})
+					table.insert(list, {player = player, torso = torso, humanoid = humanoid, distance = distance})
 				end
 			end
 		end
@@ -790,7 +828,7 @@ do
 		return list
 	end
 
-	--// noclip diri sendiri saat glide bawah tanah (biar bisa menembus tanah)
+	--// noclip diri sendiri HANYA saat glide (biar bisa menembus dinding menuju target)
 	local function setSelfNoclip(state)
 		local char = LocalPlayer.Character
 		if not char then return end
@@ -801,6 +839,31 @@ do
 		end
 	end
 
+	--// NOCLIP PERSISTEN: selama Kill All ON karakter bisa nembus tembok
+	--// (Stepped menjaga CanCollide=false tiap frame physics), saat Kill
+	--// All OFF collision langsung dikembalikan normal
+	local noclipConn = nil
+	local function startNoclip()
+		if noclipConn then return end
+		noclipConn = RunService.Stepped:Connect(function()
+			if not killAllOn then return end
+			local char = LocalPlayer.Character
+			if not char then return end
+			pcall(function()
+				for _, part in ipairs(char:GetDescendants()) do
+					if part:IsA("BasePart") then part.CanCollide = false end
+				end
+			end)
+		end)
+	end
+	local function stopNoclip()
+		if noclipConn then
+			pcall(function() noclipConn:Disconnect() end)
+			noclipConn = nil
+		end
+		setSelfNoclip(false)
+	end
+
 	--// GLIDE PHYSICAL: gerak halus step-by-step, jarak per step kecil supaya
 	--// anti-TP tidak mengembalikan posisi kita ke lokasi yang sesuai
 	local function glideTo(getGoal, getFace, force)
@@ -809,7 +872,7 @@ do
 		while glideActive and steps < 5000 do
 			local hb = RunService.Heartbeat:Wait()
 			steps += 1
-			if not force and not (stealerOn or oneHitOn) then break end
+			if not force and not killAllOn then break end
 			local char, hrp, hum = getMyParts()
 			if not (char and hrp and hum and hum.Health > 0) then break end
 			local goal = getGoal()
@@ -835,120 +898,306 @@ do
 		glideActive = false
 	end
 
-	--// simpan posisi awal saat kill all dinyalakan (untuk kembali ke posisi saat toggle dimatikan)
-	local function beginKillSession()
-		local char, hrp = getMyParts()
-		if char and hrp then
-			preKillPos = hrp.Position
-			preKillChar = char
+	--// tujuan glide: titik standoff menghadap target (mengikuti posisi target)
+	local function chaseGoal(player)
+		return function()
+			if not killAllOn then return nil end
+			local tchar = player and player.Character
+			local ttorso = tchar and (tchar:FindFirstChild("Torso") or tchar:FindFirstChild("HumanoidRootPart"))
+			local thum = tchar and tchar:FindFirstChildOfClass("Humanoid")
+			if not (ttorso and thum and thum.Health > 0) then return nil end
+			local _, myhrp = getMyParts()
+			if not myhrp then return nil end
+			local delta = myhrp.Position - ttorso.Position
+			local dir = delta.Magnitude > 0.1 and delta.Unit or Vector3.new(0, 0, 1)
+			return ttorso.Position + dir * STANDOFF
 		end
 	end
 
-	--// saat toggle dimatikan: naik kembali ke posisi awal HANYA jika sempat dive
-	--// ke bawah tanah. Kalau tidak pernah dive, tidak ada gerakan otomatis sama sekali.
-	local function finishKillSession()
-		task.spawn(function()
-			for _ = 1, 40 do
-				if not roundBusy and not glideActive then break end
-				task.wait(0.1)
-			end
-			if stealerOn or oneHitOn then return end
-			local char, hrp = getMyParts()
-			if char and hrp and preKillPos and char == preKillChar then
-				if hrp.Position.Y < preKillPos.Y - 4 then
-					glideTo(function()
-						if stealerOn or oneHitOn then return nil end
-						return preKillPos
-					end, nil, true)
-				end
-			end
-			preKillPos = nil
-			preKillChar = nil
-			setSelfNoclip(false)
-		end)
+	local function chaseFace(player)
+		return function()
+			local tchar = player and player.Character
+			local ttorso = tchar and (tchar:FindFirstChild("Torso") or tchar:FindFirstChild("HumanoidRootPart"))
+			if ttorso then return ttorso.Position end
+			return nil
+		end
 	end
 
-	MainTab:CreateSection("Kill All (Glide Physical)")
-	MainTab:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "Kill All Stealer: glide 10-20 studs below the ground, 4x hit each player with StopSign from below (your character is hidden), then move to the next player. Need StopSign in Backpack!\nKill All One Hit: glide 30 studs down, align with the player, rise up near them, activate One Hit (all tools), 1x hit, go down again, next player.\nDon't enable both at once (Stealer has priority). When you turn a Kill All toggle OFF, the character automatically returns to your original position (only if it dove underground)"})
+	--// ============ PANEL KILL ALL STAT (gaya Quick Bar bawaan) ============
+	--// Sama seperti Quick Bar 1 di library: header + chevron + baris elemen,
+	--// warna mengikuti tema library (registerThemeRef), bisa digeser lewat
+	--// header, klik header untuk buka/tutup panel.
+	local guiRoot = Window._gui
+	if not guiRoot then
+		guiRoot = Instance.new("ScreenGui")
+		guiRoot.Name = "RNET_KillAllStatFallback"
+		guiRoot.ResetOnSpawn = false
+		pcall(function() guiRoot.Parent = game:GetService("CoreGui") end)
+		if not guiRoot.Parent then guiRoot.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+	end
+	local registerThemeRef = Window._registerThemeRef or function() end
+	local KP_W, KP_HEADER_H = 232, 30
+	local statPanel = Instance.new("Frame")
+	statPanel.Name = "KillAllStatBar"
+	statPanel.AnchorPoint = Vector2.new(0.5, 0)
+	statPanel.Position = UDim2.new(0.5, 0, 0, 300)
+	statPanel.Size = UDim2.new(0, KP_W, 0, KP_HEADER_H)
+	statPanel.BackgroundColor3 = Color3.fromRGB(16, 6, 4)
+	statPanel.BackgroundTransparency = 0.12
+	statPanel.BorderSizePixel = 0
+	statPanel.ClipsDescendants = true
+	statPanel.ZIndex = 70
+	statPanel.Parent = guiRoot
+	pcall(function()
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 9)
+		c.Parent = statPanel
+	end)
+	pcall(function() registerThemeRef(statPanel, "BackgroundColor3", "Background") end)
+	pcall(function()
+		local s = Instance.new("UIStroke")
+		s.Color = Library.Accent
+		s.Thickness = 1.6
+		s.Parent = statPanel
+		if Window.onAccent then Window:onAccent(function(col) s.Color = col end) end
+	end)
+	local kpHeader = Instance.new("TextButton")
+	kpHeader.Name = "Header"
+	kpHeader.Size = UDim2.new(1, 0, 0, KP_HEADER_H)
+	kpHeader.BackgroundTransparency = 1
+	kpHeader.Text = ""
+	kpHeader.AutoButtonColor = false
+	kpHeader.ZIndex = 71
+	kpHeader.Parent = statPanel
+	pcall(function()
+		local ic = Instance.new("ImageLabel")
+		ic.Name = "Icon"
+		ic.Size = UDim2.new(0, 14, 0, 14)
+		ic.Position = UDim2.new(0, 10, 0.5, -7)
+		ic.BackgroundTransparency = 1
+		ic.Image = "rbxassetid://7733799969"
+		ic.ImageColor3 = Color3.fromRGB(235, 235, 240)
+		ic.ZIndex = 71
+		ic.Parent = kpHeader
+		registerThemeRef(ic, "ImageColor3", "Text")
+	end)
+	local kpTitle = Instance.new("TextLabel")
+	kpTitle.Size = UDim2.new(1, -60, 1, 0)
+	kpTitle.Position = UDim2.new(0, 30, 0, 0)
+	kpTitle.BackgroundTransparency = 1
+	kpTitle.Text = "KILL ALL STAT"
+	kpTitle.TextColor3 = Color3.fromRGB(235, 235, 240)
+	kpTitle.TextSize = 12
+	kpTitle.Font = Enum.Font.GothamBold
+	kpTitle.TextXAlignment = Enum.TextXAlignment.Left
+	kpTitle.TextYAlignment = Enum.TextYAlignment.Center
+	kpTitle.ZIndex = 71
+	kpTitle.Parent = kpHeader
+	pcall(function() registerThemeRef(kpTitle, "TextColor3", "Text") end)
+	local kpChevron = Instance.new("TextLabel")
+	kpChevron.Size = UDim2.new(0, 16, 0, 16)
+	kpChevron.Position = UDim2.new(1, -24, 0.5, -8)
+	kpChevron.BackgroundTransparency = 1
+	kpChevron.Text = ">"
+	kpChevron.TextColor3 = Color3.fromRGB(165, 165, 172)
+	kpChevron.TextSize = 14
+	kpChevron.Font = Enum.Font.GothamBold
+	kpChevron.Rotation = 90
+	kpChevron.ZIndex = 71
+	kpChevron.Parent = kpHeader
+	pcall(function() registerThemeRef(kpChevron, "TextColor3", "SubText") end)
+	local kpBody = Instance.new("Frame")
+	kpBody.Name = "Body"
+	kpBody.Size = UDim2.new(1, -12, 0, 0)
+	kpBody.Position = UDim2.new(0, 6, 0, KP_HEADER_H + 2)
+	kpBody.BackgroundTransparency = 1
+	kpBody.BorderSizePixel = 0
+	kpBody.ZIndex = 71
+	kpBody.Parent = statPanel
+	local kpList = Instance.new("UIListLayout")
+	kpList.SortOrder = Enum.SortOrder.LayoutOrder
+	kpList.Padding = UDim.new(0, 5)
+	kpList.Parent = kpBody
+	local kpPad = Instance.new("UIPadding")
+	kpPad.PaddingBottom = UDim.new(0, 6)
+	kpPad.Parent = kpBody
+	--// baris stat gaya Quick Bar: label kiri + nilai kanan (warna accent)
+	local function makeStatRow(title)
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, 0, 0, 24)
+		row.BackgroundColor3 = Color3.fromRGB(30, 12, 8)
+		row.BackgroundTransparency = 0.35
+		row.BorderSizePixel = 0
+		row.ZIndex = 72
+		row.Parent = kpBody
+		pcall(function()
+			local c = Instance.new("UICorner")
+			c.CornerRadius = UDim.new(0, 6)
+			c.Parent = row
+		end)
+		pcall(function() registerThemeRef(row, "BackgroundColor3", "Element") end)
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(0.4, -8, 1, 0)
+		lbl.Position = UDim2.new(0, 8, 0, 0)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = title
+		lbl.TextColor3 = Color3.fromRGB(235, 235, 240)
+		lbl.TextSize = 11
+		lbl.Font = Enum.Font.GothamMedium
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.TextYAlignment = Enum.TextYAlignment.Center
+		lbl.TextTruncate = Enum.TextTruncate.AtEnd
+		lbl.ZIndex = 73
+		lbl.Parent = row
+		pcall(function() registerThemeRef(lbl, "TextColor3", "Text") end)
+		local val = Instance.new("TextLabel")
+		val.Size = UDim2.new(0.6, -8, 1, 0)
+		val.Position = UDim2.new(0.4, 0, 0, 0)
+		val.BackgroundTransparency = 1
+		val.Text = "-"
+		val.TextColor3 = Library.Accent
+		val.TextSize = 11
+		val.Font = Enum.Font.GothamBold
+		val.TextXAlignment = Enum.TextXAlignment.Right
+		val.TextYAlignment = Enum.TextYAlignment.Center
+		val.TextTruncate = Enum.TextTruncate.AtEnd
+		val.ZIndex = 73
+		val.Parent = row
+		pcall(function()
+			if Window.onAccent then Window:onAccent(function(col) val.TextColor3 = col end) end
+		end)
+		return val
+	end
+	local nameRow = makeStatRow("Player")
+	local distRow = makeStatRow("Distance")
+	local hpRow = makeStatRow("Health")
+	local statusRow = makeStatRow("Status")
+	--// buka/tutup panel (klik header), sama seperti Quick Bar
+	local kpOpen = true
+	local function setStatOpen(on, instant)
+		kpOpen = on and true or false
+		local bodyH = kpOpen and (kpList.AbsoluteContentSize.Y + 8) or 0
+		local targetH = KP_HEADER_H + 2 + bodyH
+		if instant then
+			statPanel.Size = UDim2.new(0, KP_W, 0, targetH)
+			kpBody.Visible = kpOpen
+		else
+			if kpOpen then kpBody.Visible = true end
+			TweenService:Create(statPanel, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, KP_W, 0, targetH)}):Play()
+			if not kpOpen then
+				task.delay(0.26, function()
+					if statPanel.Parent and not kpOpen then kpBody.Visible = false end
+				end)
+			end
+		end
+		TweenService:Create(kpChevron, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Rotation = kpOpen and 90 or -90}):Play()
+	end
+	kpList:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		if kpOpen and statPanel.Parent then
+			statPanel.Size = UDim2.new(0, KP_W, 0, KP_HEADER_H + 2 + kpList.AbsoluteContentSize.Y + 8)
+		end
+	end)
+	--// geser panel lewat header (PC + Mobile)
+	local kpDrag, kpStart, kpMoved = false, nil, 0
+	local kpOrigX, kpOrigY = 0, 300
+	kpHeader.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			kpDrag = true
+			kpMoved = 0
+			kpStart = inp.Position
+			kpOrigX = statPanel.Position.X.Offset
+			kpOrigY = statPanel.Position.Y.Offset
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(inp)
+		if kpDrag and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+			local d = inp.Position - kpStart
+			kpMoved = math.max(kpMoved, math.abs(d.X) + math.abs(d.Y))
+			statPanel.Position = UDim2.new(0.5, kpOrigX + d.X, 0, kpOrigY + d.Y)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			kpDrag = false
+		end
+	end)
+	kpHeader.MouseButton1Click:Connect(function()
+		if kpMoved > 6 then return end
+		setStatOpen(not kpOpen)
+	end)
+	setStatOpen(true, true)
+	task.defer(function() if statPanel.Parent then setStatOpen(kpOpen, true) end end)
+	--// update isi panel tiap 0.25 detik (jarak & health live mengikuti target)
+	task.spawn(function()
+		while true do
+			task.wait(0.25)
+			if Library._destroyed then return end
+			if not killAllOn then
+				nameRow.Text = "-"
+				distRow.Text = "-"
+				hpRow.Text = "-"
+				statusRow.Text = "-"
+			else
+				local t = currentTarget
+				local ok = false
+				if t then
+					local tchar = t.Character
+					local ttorso = tchar and (tchar:FindFirstChild("Torso") or tchar:FindFirstChild("HumanoidRootPart"))
+					local thum = tchar and tchar:FindFirstChildOfClass("Humanoid")
+					local _, myhrp = getMyParts()
+					if ttorso and thum and myhrp then
+						nameRow.Text = t.Name
+						distRow.Text = string.format("%.1f m", (myhrp.Position - ttorso.Position).Magnitude)
+						hpRow.Text = string.format("%d/%d", math.floor(thum.Health + 0.5), math.floor(thum.MaxHealth + 0.5))
+						ok = true
+					end
+				end
+				if not ok then
+					nameRow.Text = "-"
+					distRow.Text = "-"
+					hpRow.Text = "-"
+				end
+				statusRow.Text = statStatus
+			end
+		end
+	end)
+	--// UI: section + toggle + slider
+	MainTab:CreateSection("Kill All (Stealer Health)")
 
 	MainTab:CreateToggle({
-		Name = "Kill All - Stealer Glide (StopSign)",
+		Name = "Kill All (Stealer Health - StopSign)",
 		Default = false,
 		Flag = "KillAllStealerGlide",
 		Icon = "skull",
-		Tooltip = "Glide underground 10-20 studs, 4x hit per player using StopSign from below the ground, then move to the next player. Need StopSign in Backpack",
+		Tooltip = "Glides directly to each player and attacks with the Stealer Health (StopSign) method until dead, then moves to the next player. Needs StopSign in Backpack",
 		Callback = function(Value)
-			stealerOn = Value
+			killAllOn = Value
 			if Value then
 				if not findStopSign() then
-					Notify("Kill All Stealer", "StopSign not found in Backpack! The hits will not work.", 6, "triangle-alert")
+					Notify("Kill All", "StopSign not found in Backpack! Kill All will not run.", 6, "triangle-alert")
+					killAllOn = false
+					task.defer(function()
+						pcall(function()
+							local el = Library._elements and Library._elements["KillAllStealerGlide"]
+							local obj = el and (el.Object or el)
+							if obj and obj.Set then obj:Set(false) end
+						end)
+					end)
+					return
 				end
-				setSelfNoclip(true)
-				beginKillSession()
-				Notify("Kill All Stealer", "Stealer Glide: ON (hitting from below the ground)", 6, "skull")
+				currentTarget = nil
+				skipList = {}
+				startNoclip()
+				statStatus = "Standby"
+				Notify("Kill All", "Kill All (Stealer Health): ON - noclip aktif, gliding to the nearest player", 6, "skull")
 			else
 				glideActive = false
-				finishKillSession()
-				Notify("Kill All Stealer", "Stealer Glide: OFF", 4, "x")
+				currentTarget = nil
+				statStatus = "-"
+				stopNoclip()
+				Notify("Kill All", "Kill All (Stealer Health): OFF - noclip off, all actions stopped", 4, "x")
 			end
 		end,
-	})
-
-	MainTab:CreateSlider({
-		Name = "Stealer Glide Depth",
-		Min = 10,
-		Max = 20,
-		Default = 12,
-		Rounding = 0,
-		Suffix = " studs",
-		Flag = "KillAllStealerDepth",
-		Icon = "arrow-down",
-		Tooltip = "Keep it inside the Stealer Health reach (~14 studs) so the hits still register from below the ground",
-		Callback = function(Value) glideDepth = Value end,
-	})
-
-	MainTab:CreateSlider({
-		Name = "Stealer Hits Per Player",
-		Min = 1,
-		Max = 6,
-		Default = 4,
-		Rounding = 0,
-		Suffix = " hits",
-		Flag = "KillAllStealerHits",
-		Icon = "repeat",
-		Callback = function(Value) hitsPerTarget = Value end,
-	})
-
-	MainTab:CreateToggle({
-		Name = "Kill All - One Hit Glide (Use All Tools)",
-		Default = false,
-		Flag = "KillAllOneHitGlide",
-		Icon = "zap",
-		Tooltip = "Glide 30 studs down, align with the player, rise up near them, activate One Hit (all Backpack tools), 1x hit, then go down and move to the next player",
-		Callback = function(Value)
-			oneHitOn = Value
-			if Value then
-				setSelfNoclip(true)
-				beginKillSession()
-				Notify("Kill All One Hit", "One Hit Glide: ON (rise up near each player, 1x hit with all tools)", 6, "zap")
-			else
-				glideActive = false
-				finishKillSession()
-				Notify("Kill All One Hit", "One Hit Glide: OFF", 4, "x")
-			end
-		end,
-	})
-
-	MainTab:CreateSlider({
-		Name = "One Hit Glide Depth",
-		Min = 20,
-		Max = 40,
-		Default = 30,
-		Rounding = 0,
-		Suffix = " studs",
-		Flag = "KillAllOneHitDepth",
-		Icon = "arrow-down",
-		Callback = function(Value) oneHitDepth = Value end,
 	})
 
 	MainTab:CreateSlider({
@@ -963,148 +1212,115 @@ do
 		Callback = function(Value) glideSpeed = Value end,
 	})
 
-	local IgnoredItems = {
-		["Drink"] = true, ["Doughnut"] = true, ["Hamburger"] = true, ["Food"] = true, ["Subway"] = true,
-		["KeyCard"] = true, ["BallNChainTool"] = true, ["Broom"] = true, ["BlindFold"] = true,
-		["Rope"] = true, ["Handcuffs (fugitive)"] = true, ["Flashlight"] = true, ["Board"] = true, ["Grab"] = true,
-	}
-
-	--// One Hit (Use All Tools): sama dengan keybind One Hit (F) di Target tab
-	local function runOneHit()
-		local char = LocalPlayer.Character
-		local backpack = LocalPlayer:FindFirstChild("Backpack")
-		if not (char and backpack) then return false end
-		for _, tool in ipairs(backpack:GetChildren()) do
-			if tool:IsA("Tool") and not IgnoredItems[tool.Name] then
-				pcall(function() tool.Parent = char end)
-			end
-		end
-		local activated = 0
-		for _, tool in ipairs(char:GetChildren()) do
-			if tool:IsA("Tool") and not IgnoredItems[tool.Name] then
-				pcall(function() tool:Activate() end)
-				activated += 1
-			end
-		end
-		return activated > 0
-	end
-
+	--// ================= LOOP UTAMA KILL ALL =================
 	task.spawn(function()
 		while true do
-			task.wait(0.5)
+			task.wait(0.4)
 			if Library._destroyed then return end
-			if not (stealerOn or oneHitOn) then continue end
-			if roundBusy or glideActive then continue end
+			if not killAllOn then continue end
+			if glideActive then continue end
 
 			local char, hrp, hum = getMyParts()
 			if not (char and hrp and hum and hum.Health > 0) then continue end
 
-			roundBusy = true
-			setSelfNoclip(true)
-			local handled = 0
+			--// wajib ada StopSign di Backpack / Character
+			if not findStopSign() then
+				currentTarget = nil
+				statStatus = "Standby"
+				continue
+			end
+
 			local targets = listTargets(hrp.Position)
-			for _, target in ipairs(targets) do
-				if not (stealerOn or oneHitOn) then
-					break
-				end
-				if target.humanoid.Health > 0 and target.torso.Parent then
-					handled += 1
-					if stealerOn then
-						--// MODE STEALER: turun ke bawah tanah sesuai jangkauan, lalu hit dari bawah tanah
-						glideTo(function()
-							if not (stealerOn and target.torso.Parent and target.humanoid.Health > 0) then return nil end
-							return target.torso.Position - Vector3.new(0, glideDepth, 0)
-						end, function()
-							if target.torso.Parent then return target.torso.Position end
-							return nil
-						end, false)
-						if not stealerOn then
-							break
-						end
-						for _ = 1, hitsPerTarget do
-							if not stealerOn then break end
-							local c2, h2, hum2 = getMyParts()
-							if not (c2 and h2 and hum2 and hum2.Health > 0) then break end
-							if target.humanoid.Health <= 0 or not target.torso.Parent then break end
-							local weapon = findStopSign()
-							if not weapon then
-								Notify("Kill All Stealer", "StopSign not found in Backpack! Stopping.", 5, "triangle-alert")
-								stealerOn = false
-								break
-							end
-							if Combat then
-								pcall(function()
-									Combat:FireServer(c2, target.torso, weapon)
-								end)
-							end
-							task.wait(0.3)
-						end
-						--// hit selesai: turun ke bawah tanah lagi sebelum ganti player lain
-						if stealerOn then
-							local char3, hrp3 = getMyParts()
-							if char3 and hrp3 then
-								local deeper = hrp3.Position - Vector3.new(0, 3, 0)
-								glideTo(function() return deeper end, nil, false)
-							end
-							task.wait(0.15)
-						else
-							break
-						end
-					elseif oneHitOn then
-						--// MODE ONE HIT: turun ~30 studs, sejajarkan lokasi player, naik ke atas dekat player
-						glideTo(function()
-							if not (oneHitOn and target.torso.Parent and target.humanoid.Health > 0) then return nil end
-							return target.torso.Position - Vector3.new(0, oneHitDepth, 0)
-						end, nil, false)
-						if not oneHitOn then
-							break
-						end
-						glideTo(function()
-							if not (oneHitOn and target.torso.Parent and target.humanoid.Health > 0) then return nil end
-							return target.torso.Position + Vector3.new(0, 1, 0)
-						end, function()
-							if target.torso.Parent then return target.torso.Position end
-							return nil
-						end, false)
-						if not oneHitOn then
-							break
-						end
-						task.wait(0.2)
-						pcall(function()
-							if not runOneHit() then
-								Notify("Kill All One Hit", "No weapons in Backpack to activate!", 5, "triangle-alert")
-							end
-						end)
-						--// 1x hit selesai: turun ke bawah tanah lagi sebelum ganti player lain
-						task.wait(0.5)
-						glideTo(function()
-							if not oneHitOn then return nil end
-							local c4, h4 = getMyParts()
-							if not h4 then return nil end
-							return h4.Position - Vector3.new(0, oneHitDepth, 0)
-						end, nil, false)
-						task.wait(0.15)
-						if not oneHitOn then
+			local target = targets[1]
+			if not target then
+				currentTarget = nil
+				statStatus = "Standby"
+				continue
+			end
+
+			--// ===== LANGSUNG GLIDE KE PLAYER (tanpa turun ke bawah tanah) =====
+			currentTarget = target.player
+			statStatus = "Go to player target"
+			glideTo(chaseGoal(target.player), chaseFace(target.player), false)
+			if not killAllOn then continue end
+
+			--// ===== SERANG SAMPAI MATI (method Stealer Health - StopSign) =====
+			local lastHealth = nil
+			local noDamageHits = 0
+			local hitCount = 0
+			while killAllOn do
+				task.wait(0.22)
+				if Library._destroyed then break end
+				local c2, h2, hum2 = getMyParts()
+				if not (c2 and h2 and hum2 and hum2.Health > 0) then break end
+				local tchar = target.player.Character
+				local ttorso = tchar and (tchar:FindFirstChild("Torso") or tchar:FindFirstChild("HumanoidRootPart"))
+				local thum = tchar and tchar:FindFirstChildOfClass("Humanoid")
+				if not (ttorso and thum) or thum.Health <= 0 then break end -- mati/hilang -> target berikutnya
+
+				--// darah tidak berkurang -> SKIP target ini & langsung ganti ke
+				--// player lain yang bisa dihit
+				if lastHealth ~= nil then
+					if thum.Health < lastHealth - 0.01 then
+						noDamageHits = 0
+					else
+						noDamageHits += 1
+						if noDamageHits >= UNHITTABLE_HITS then
+							skipList[target.player] = tick() + SKIP_EXPIRE
+							Notify("Kill All", target.player.Name .. " can't be damaged, switching to another player...", 4, "triangle-alert")
 							break
 						end
 					end
 				end
+				lastHealth = thum.Health
+
+				--// target kabur / keluar range: kejar lagi
+				local dist = (h2.Position - ttorso.Position).Magnitude
+				if dist > ATTACK_RANGE + 3 then
+					statStatus = "Go to player target"
+					glideTo(chaseGoal(target.player), chaseFace(target.player), false)
+					if not killAllOn then break end
+					continue
+				end
+
+				--// serang dengan method Stealer Health (StopSign, tanpa equip)
+				local weapon = findStopSign()
+				if not weapon then
+					Notify("Kill All", "StopSign not found in Backpack! Kill All stopped.", 5, "triangle-alert")
+					killAllOn = false
+					stopNoclip()
+					break
+				end
+				statStatus = "Attack player"
+				if Combat then
+					pcall(function()
+						Combat:FireServer(c2, ttorso, weapon)
+					end)
+				end
+				hitCount += 1
+				if hitCount % 5 == 0 then
+					task.wait(0.55)
+				else
+					task.wait(0.08)
+				end
 			end
-			if handled > 0 then
-				Notify("Kill All", "Round complete: " .. handled .. " player(s) attacked. Repeating...", 4, "skull")
+			--// selesai dengan target ini (mati / tidak bisa dihit / toggle off)
+			currentTarget = nil
+			if killAllOn then
+				statStatus = "Standby"
+			else
+				statStatus = "-"
 			end
-			task.wait(1)
-			roundBusy = false
 		end
 	end)
 
 	table.insert(Window._extraCleanups, function()
-		stealerOn = false
-		oneHitOn = false
+		killAllOn = false
 		glideActive = false
-		preKillPos = nil
-		preKillChar = nil
-		setSelfNoclip(false)
+		currentTarget = nil
+		statStatus = "-"
+		stopNoclip()
+		pcall(function() statPanel:Destroy() end)
 	end)
 end
 
@@ -1220,13 +1436,28 @@ end
 
 --// ---------- HITBOX KNIFE (separate scope) ----------
 --// Perbesar hitbox lawan (local) supaya lemparan Knife lebih mudah kena
---// + memunculkan box hitbox di lawan. Jangan set terlalu besar, kalau
---// kebesaran hit tidak akan ter-register oleh server!
+--// + memunculkan box hitbox di lawan. Range sekarang 2 - 35 studs.
+--// AUTO THROW KNIFE: lempar Knife otomatis ke box hitbox player terdekat
+--// (protokol game: ThrowStart -> waktu terbang -> ThrowHit).
 do
 	local knifeHitboxOn = false
-	local knifeHitboxSize = 3
+	local knifeHitboxSize = 5
+	local autoThrowOn = false
+	local ThrowStart = nil
+	local ThrowHit = nil
 	local originalHRP = {}   -- [hrp] = {size, cancollide}
 	local adornments = {}    -- [player] = BoxHandleAdornment
+
+	--// resolve remote lempar (folder Remotes di ReplicatedStorage)
+	task.spawn(function()
+		pcall(function()
+			local rs = ReplicatedStorage
+			local folder = rs:WaitForChild("Remotes", 15)
+			local src = folder or rs
+			ThrowStart = src:WaitForChild("ThrowStart", 15)
+			ThrowHit = src:WaitForChild("ThrowHit", 15)
+		end)
+	end)
 
 	local function removeBox(player)
 		local ad = adornments[player]
@@ -1256,7 +1487,7 @@ do
 		if not originalHRP[hrp] then
 			originalHRP[hrp] = {size = hrp.Size, cancollide = hrp.CanCollide}
 		end
-		local size = math.clamp(knifeHitboxSize, 2, 6)
+		local size = math.clamp(knifeHitboxSize, 2, 35)
 		pcall(function()
 			hrp.Size = Vector3.new(size, size, size)
 			hrp.CanCollide = false
@@ -1291,25 +1522,40 @@ do
 		Default = false,
 		Flag = "KnifeHitboxToggle",
 		Icon = "square-dashed",
-		Tooltip = "Expands enemy hitbox for knife throws + shows the hitbox box. Don't set the size too big or hits won't register!",
+		Tooltip = "Expands enemy hitbox for knife throws + shows the hitbox box. Range 2 - 35 studs",
 		Callback = function(Value)
 			knifeHitboxOn = Value
 			if not Value then restoreAll() end
-			Notify("Hitbox Knife", Value and "Hitbox Knife: ON (don't set the size too big!)" or "Hitbox Knife: OFF", 5, Value and "square-dashed" or "x")
+			Notify("Hitbox Knife", Value and "Hitbox Knife: ON" or "Hitbox Knife: OFF", 5, Value and "square-dashed" or "x")
 		end,
 	})
 
 	MainTab:CreateSlider({
 		Name = "Knife Hitbox Size",
 		Min = 2,
-		Max = 6,
-		Default = 3,
+		Max = 35,
+		Default = 5,
 		Rounding = 1,
 		Suffix = " studs",
 		Flag = "KnifeHitboxSize",
 		Icon = "ruler",
-		Tooltip = "Keep it small! Too big = the server rejects the hit",
+		Tooltip = "Range 2 - 35. Too big may not register on the server!",
 		Callback = function(Value) knifeHitboxSize = Value end,
+	})
+
+	MainTab:CreateToggle({
+		Name = "Auto Throw Knife (Hitbox)",
+		Default = false,
+		Flag = "KnifeAutoThrow",
+		Icon = "send",
+		Tooltip = "Auto throws the Knife at the nearest player's hitbox box. Needs a Knife in Backpack/Character (no equip needed). Best used together with Hitbox Knife",
+		Callback = function(Value)
+			autoThrowOn = Value
+			if Value and not (ThrowStart and ThrowHit) then
+				Notify("Auto Throw Knife", "ThrowStart/ThrowHit remote not found - throwing may not work", 6, "triangle-alert")
+			end
+			Notify("Auto Throw Knife", Value and "Auto Throw Knife: ON" or "Auto Throw Knife: OFF", 5, Value and "send" or "x")
+		end,
 	})
 
 	task.spawn(function()
@@ -1329,70 +1575,142 @@ do
 		removeBox(player)
 	end)
 
+	--// AUTO THROW KNIFE: lempar Knife ke box hitbox player terdekat
+	local function jitterDir(dir)
+		local j = dir + Vector3.new((math.random() - 0.5) * 0.04, (math.random() - 0.5) * 0.03, (math.random() - 0.5) * 0.04)
+		if j.Magnitude < 0.05 then return dir end
+		return j.Unit
+	end
+
+	task.spawn(function()
+		while true do
+			task.wait(0.85)
+			if Library._destroyed then return end
+			if not (autoThrowOn and ThrowStart and ThrowHit) then continue end
+
+			local char = LocalPlayer.Character
+			local head = char and char:FindFirstChild("Head")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if not (char and head and hum and hum.Health > 0) then continue end
+
+			--// Knife cukup ada di Backpack / Character (tidak perlu equip)
+			local knife = nil
+			for _, child in ipairs(char:GetChildren()) do
+				if child:IsA("Tool") and child.Name == "Knife" then knife = child break end
+			end
+			if not knife then
+				local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+				if backpack then
+					for _, child in ipairs(backpack:GetChildren()) do
+						if child:IsA("Tool") and child.Name == "Knife" then knife = child break end
+					end
+				end
+			end
+			if not knife then continue end
+
+			--// target terdekat (box hitbox / torso)
+			local myPos = head.Position
+			local best, bestDist = nil, math.huge
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= LocalPlayer and p.Character then
+					local ttorso = p.Character:FindFirstChild("Torso") or p.Character:FindFirstChild("UpperTorso") or p.Character:FindFirstChild("HumanoidRootPart")
+					local thum = p.Character:FindFirstChildOfClass("Humanoid")
+					if ttorso and thum and thum.Health > 0 then
+						local d = (myPos - ttorso.Position).Magnitude
+						if d < bestDist then bestDist = d best = ttorso end
+					end
+				end
+			end
+			if best then
+				local dir = best.Position - myPos
+				if dir.Magnitude < 0.05 then dir = Vector3.new(0, 0, -1) end
+				pcall(function()
+					ThrowStart:FireServer(myPos, jitterDir(dir.Unit))
+				end)
+				--// tunggu waktu terbang (speed knife dari attribute ThrowSpeed)
+				local speed = 120
+				pcall(function()
+					local v = knife:GetAttribute("ThrowSpeed")
+					if type(v) == "number" and v > 0 then speed = math.min(v, 500) end
+				end)
+				task.wait(math.clamp(bestDist / speed, 0.05, 2.5))
+				if best.Parent then
+					local hitPos = best.Position + Vector3.new((math.random() - 0.5) * 0.2, (math.random() - 0.5) * 0.2, (math.random() - 0.5) * 0.2)
+					pcall(function()
+						ThrowHit:FireServer(best, hitPos)
+					end)
+				end
+			end
+		end
+	end)
+
 	table.insert(Window._extraCleanups, function()
 		knifeHitboxOn = false
+		autoThrowOn = false
 		restoreAll()
 	end)
 end
 
---// ---------- AUTO HEAL (separate scope) ----------
+--// ---------- AUTO HEAL (STEALER METHOD) (separate scope) ----------
+--// Darah naik sendiri TANPA memegang food: cukup food ada di Backpack.
+--// Cek dulu Backpack: kalau ada food -> eksekusi (equip singkat untuk klik
+--// makan, langsung dikembalikan ke Backpack setelahnya). Kalau tidak ada
+--// food, tidak terjadi apa-apa. (Mekanisme food = klik untuk makan + health
+--// bertambah, jadi beda tipis dengan Stealer Health yang murni Combat remote.)
 do
 	local FoodList = {"Drink", "Doughnut", "Hamburger", "Food", "Subway"}
 	local AllowedFood = {}
 	for _, foodName in ipairs(FoodList) do AllowedFood[foodName] = true end
-	local IsAutoHealing = false
+	local autoHealOn = false
 
 	MainTab:CreateToggle({
-		Name = "Auto Heal (Working)",
+		Name = "Auto Heal (Stealer Method)",
 		Default = false,
 		Flag = "AutoHeal",
 		Icon = "activity",
+		Tooltip = "Heals using food from the Backpack WITHOUT holding it (short equip to click-eat, then back to Backpack). No food = nothing happens",
 		Callback = function(value)
-			IsAutoHealing = value
-			Notify("Information alert", value and "Auto Heal: ON" or "Auto Heal: OFF", 5, value and "activity" or "x")
-			if value then
-				task.spawn(function()
-					while IsAutoHealing and not Library._destroyed do
-						pcall(function()
-							local char = LocalPlayer.Character
-							local hum = char and char:FindFirstChildOfClass("Humanoid")
-							if hum and hum.Health > 0 then
-								if hum.Health < hum.MaxHealth then
-									local equippedFood = nil
-									for _, tool in pairs(char:GetChildren()) do
-										if tool:IsA("Tool") and AllowedFood[tool.Name] then
-											equippedFood = tool
-											break
-										end
-									end
-									if equippedFood then
-										while IsAutoHealing and equippedFood.Parent == char and hum.Health < hum.MaxHealth and hum.Health > 0 do
-											equippedFood:Activate()
-											task.wait(0.1)
-										end
-									else
-										for _, tool in pairs(LocalPlayer.Backpack:GetChildren()) do
-											if tool:IsA("Tool") and AllowedFood[tool.Name] then
-												tool.Parent = char
-												break
-											end
-										end
-									end
-								else
-									for _, tool in pairs(char:GetChildren()) do
-										if tool:IsA("Tool") and AllowedFood[tool.Name] then
-											tool.Parent = LocalPlayer.Backpack
-										end
-									end
-								end
-							end
-						end)
-						task.wait(0.1)
-					end
-				end)
-			end
+			autoHealOn = value
+			Notify("Information alert", value and "Auto Heal (Stealer Method): ON" or "Auto Heal (Stealer Method): OFF", 5, value and "activity" or "x")
 		end,
 	})
+
+	task.spawn(function()
+		while true do
+			task.wait(0.3)
+			if Library._destroyed then return end
+			if not autoHealOn then continue end
+
+			local char = LocalPlayer.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if not (char and hum) or hum.Health <= 0 then continue end
+			if hum.Health >= hum.MaxHealth then continue end
+
+			--// cek Backpack dulu: tidak ada food = tidak terjadi apa-apa
+			local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+			if not backpack then continue end
+			local food = nil
+			for _, tool in ipairs(backpack:GetChildren()) do
+				if tool:IsA("Tool") and AllowedFood[tool.Name] then
+					food = tool
+					break
+				end
+			end
+			if not food then continue end
+
+			--// eksekusi tanpa memegang: equip singkat -> klik makan -> balik ke Backpack
+			pcall(function()
+				food.Parent = char
+				task.wait(0.15)
+				food:Activate()
+				task.wait(0.65)
+				if food.Parent == char and backpack.Parent then
+					food.Parent = backpack
+				end
+			end)
+			task.wait(0.25)
+		end
+	end)
 end
 
 --// ---------- AUTO DROP FOOD (separate scope) ----------
@@ -1459,7 +1777,6 @@ do
 	local Combat = ReplicatedStorage:WaitForChild("Combat", 10)
 
 	MainTab:CreateSection("Kill Auras (Multi-Select)")
-	MainTab:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "Pick one or more auras, then enable the toggle. The matching tool must be equipped."})
 
 	CreateMultiDropdown(MainTab, {
 		Name = "Select Kill Auras",
@@ -1534,7 +1851,6 @@ end
 
 --// ---------- NO COOLDOWN TOOL (+ Plutonium option) ----------
 MainTab:CreateSection("Main Script Button")
-MainTab:CreateParagraph({Title = "WARNING", Icon = "shield-alert", Content = "Don't Spam Your Tool/Use Auto Click Can Get Benned!"})
 
 do
 	local selectedScriptOption = "None"
@@ -1618,7 +1934,6 @@ end
 --// ANTI CHEAT BYPASS TAB
 --// ==========================================================
 Bypass:CreateSection("Anti Cheat Remover/Delete")
-Bypass:CreateParagraph({Title = "WARNING", Icon = "shield-alert", Content = "Some Anti Cheats are not bypassed properly so be careful"})
 
 Bypass:CreateButton({
 	Name = "Anti-Cheat Remover (Plus)",
@@ -1636,7 +1951,6 @@ Bypass:CreateButton({
 })
 
 Bypass:CreateSection("Protection Ingame")
-Bypass:CreateParagraph({Title = "WARNING", Icon = "info", Content = "if you use Anti TP/Walkspeed script you can't use click tp and other tp"})
 
 --// ---------- ANTI ADMIN / ANTI BAN (separate scope) ----------
 do
@@ -1718,7 +2032,6 @@ Bypass:CreateButton({
 --// BUFFER & MODIFIER TAB
 --// ==========================================================
 Buff:CreateSection("Information/Guide")
-Buff:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "For Walkspeed and Jumppower there are several types of Anti Cheat Bypass (Just Choose One)\n- Cframe & Randomization Method = Recommended!\n- Hookmethod = Not Recommended!"})
 
 Buff:CreateButton({
 	Name = "All Method [Working]",
@@ -2612,7 +2925,6 @@ makeToolESP(Team, {
 --// SCRIPTS & TELEPORT TAB
 --// ==========================================================
 Other:CreateSection("Script Tool")
-Other:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "All these scripts support this game"})
 
 do
 	local selectedOptions = {}
@@ -2661,7 +2973,6 @@ do
 end
 
 Other:CreateSection("Teleporter Tool")
-Other:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "- Ensure your character is on the ground, if you are hovering, you will die due to the anti-cheat fly detection\n- The teleport duration to reach the destination is 7 seconds"})
 Other:CreateButton({
 	Name = "Teleport Items [Beta]",
 	Icon = "map-pin",
@@ -2674,8 +2985,6 @@ Other:CreateButton({
 --// TARGET & PLAYER TAB
 --// ==========================================================
 Target:CreateSection("Choose Target")
-Target:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "- Choose Your Target (ESP only, does not include teleport)\n- Use teleport to the player to eliminate them\n- Kill Them/Your Target Use Keybind or auto Kill Toggle\n- Refresh Username Target if a new player joins"})
-Target:CreateParagraph({Title = "INFORMATION", Icon = "shield", Content = "One Hit Need More Weapons, 3-5 Weapons for One-Hit Kills"})
 
 --// ---------- TARGET ESP (separate scope + cleanup) ----------
 --// ==========================================================
@@ -2949,19 +3258,19 @@ do
 	end)
 end
 
---// ---------- MUSKET SILENT AIM (separate scope + cleanup) ----------
---// Pilih target + Execute: ESP akan muncul di player target.
---// Tekan T (PC) / tombol Aim (Mobile) dulu untuk mode bidik, lalu tembak -
---// silent aim akan menaruh peluru di player target tersebut.
+--// ---------- MUSKET AUTO SHOOT (separate scope + cleanup) ----------
+--// Pilih target + Execute: ESP muncul di player target (prioritas auto shoot).
+--// Pegang Musket + pastikan musket sudah dalam mode shoot/tembak, nyalakan
+--// Auto Shoot: menembak OTOMATIS ke target (atau musuh terdekat) sesuai
+--// jarak yang ditentukan, plus auto reload saat peluru habis (Loaded false).
 --// Path musket: workspace.RonetriumV4.Musket (GunEvent + ShootKey)
 do
-	local silentAimOn = false
+	local autoShootOn = false
+	local autoShootRange = 100
 	local selectedAimName = "None"
 	local selectedPlayer = nil
-	local targetPart = nil
 	local GunEvent = nil
 	local ShootKey = nil
-	local hookInstalled = false
 	local espHighlight = nil
 	local espBillboard = nil
 	local espRespawnConn = nil
@@ -2978,17 +3287,7 @@ do
 		end)
 	end)
 
-	local function getTargetPart()
-		if not selectedPlayer then return nil end
-		local char = selectedPlayer.Character
-		if not char then return nil end
-		local head = char:FindFirstChild("Head")
-		local torso = char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso")
-		local hrp = char:FindFirstChild("HumanoidRootPart")
-		return head or torso or hrp
-	end
-
-	--// ESP target silent aim
+	--// ESP target auto shoot
 	local function clearAimESP()
 		if espHighlight then
 			pcall(function() espHighlight:Destroy() end)
@@ -3035,7 +3334,7 @@ do
 			local label = Instance.new("TextLabel")
 			label.Size = UDim2.new(1, 0, 1, 0)
 			label.BackgroundTransparency = 1
-			label.Text = "[Silent Aim] " .. player.Name
+			label.Text = "[Auto Shoot] " .. player.Name
 			label.TextColor3 = Color3.fromRGB(255, 60, 60)
 			label.TextStrokeTransparency = 0
 			label.Font = Enum.Font.GothamBold
@@ -3058,11 +3357,10 @@ do
 		return names
 	end
 
-	Target:CreateSection("Musket Silent Aim")
-	Target:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "Pick a target + press Execute, ESP will appear on the target player.\nPress T (PC) / Aim button (Mobile) first to enter aim mode, then shoot - the silent aim will place the bullet on the target player.\nMusket path: workspace.RonetriumV4.Musket"})
+	Target:CreateSection("Musket Auto Shoot")
 
 	local AimTargetDropdown = Target:CreateDropdown({
-		Name = "Select Silent Aim Target",
+		Name = "Select Auto Shoot Target",
 		Options = getPlayerNames(),
 		Default = "None",
 		Flag = "MusketSilentAimTarget",
@@ -3071,144 +3369,133 @@ do
 	})
 
 	Target:CreateButton({
-		Name = "Refresh Silent Aim List",
+		Name = "Refresh Auto Shoot List",
 		Icon = "refresh-cw",
 		Callback = function()
 			pcall(function() AimTargetDropdown:Refresh(getPlayerNames()) end)
-			Notify("Silent Aim", "Player list refreshed", 4, "refresh-cw")
+			Notify("Auto Shoot", "Player list refreshed", 4, "refresh-cw")
 		end,
 	})
 
 	Target:CreateButton({
-		Name = "Execute Silent Aim Target",
+		Name = "Execute Auto Shoot Target",
 		Icon = "locate-fixed",
-		Tooltip = "Lock silent aim + ESP to the selected player (select None to clear)",
+		Tooltip = "Lock auto shoot + ESP to the selected player (select None to clear)",
 		Callback = function()
 			if not selectedAimName or selectedAimName == "None" or selectedAimName == "" then
 				clearAimESP()
 				selectedPlayer = nil
-				targetPart = nil
-				Notify("Silent Aim", "Target cleared", 4, "x")
+				Notify("Auto Shoot", "Target cleared", 4, "x")
 				return
 			end
 			local player = Players:FindFirstChild(selectedAimName)
 			if not player or player == LocalPlayer then
-				Notify("Silent Aim", "Player not found! Use Refresh Silent Aim List first.", 5, "triangle-alert")
+				Notify("Auto Shoot", "Player not found! Use Refresh Auto Shoot List first.", 5, "triangle-alert")
 				return
 			end
 			attachAimESP(player)
-			targetPart = getTargetPart()
-			local mode = hookInstalled and "hook mode" or "fallback mode"
-			Notify("Silent Aim", "Target locked: " .. player.Name .. " (" .. mode .. ")", 6, "locate-fixed")
+			Notify("Auto Shoot", "Target locked: " .. player.Name .. " - hold Musket + shoot mode, then enable Auto Shoot", 6, "locate-fixed")
 		end,
 	})
 
 	Target:CreateToggle({
-		Name = "Enable Silent Aim Musket",
+		Name = "Enable Auto Shoot Musket",
 		Default = false,
-		Flag = "MusketSilentAimToggle",
+		Flag = "MusketAutoShootToggle",
 		Icon = "target",
-		Tooltip = "Aim with T (PC) / Aim button (Mobile), then shoot - the shot lands on the locked target",
+		Tooltip = "Hold the Musket, switch it to shoot/fire mode, then enable - it auto-fires at the locked target (or nearest enemy) within the set range",
 		Callback = function(Value)
-			silentAimOn = Value
-			Notify("Silent Aim", Value and "Silent Aim Musket: ON" or "Silent Aim Musket: OFF", 5, Value and "target" or "x")
+			autoShootOn = Value
+			Notify("Auto Shoot", Value and "Auto Shoot Musket: ON" or "Auto Shoot Musket: OFF", 5, Value and "target" or "x")
 		end,
 	})
 
-	--// update posisi part target (target bisa respawn / pindah)
+	Target:CreateSlider({
+		Name = "Auto Shoot Range",
+		Min = 20,
+		Max = 400,
+		Default = 100,
+		Rounding = 0,
+		Suffix = " studs",
+		Flag = "MusketAutoShootRange",
+		Icon = "ruler",
+		Tooltip = "Auto shoot only fires at players inside this distance",
+		Callback = function(Value) autoShootRange = Value end,
+	})
+
+	--// LOOP AUTO SHOOT: menembak otomatis sesuai jarak + auto reload
 	task.spawn(function()
 		while true do
-			task.wait(0.2)
+			task.wait(0.35)
 			if Library._destroyed then return end
-			targetPart = getTargetPart()
-		end
-	end)
+			if not autoShootOn then continue end
+			if not (GunEvent and ShootKey) then continue end
 
-	--// HOOK UTAMA: redirect GunEvent:FireServer("Hit", ...) ke player target
-	task.spawn(function()
-		if type(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" then
-			Notify("Silent Aim", "hookmetamethod not supported - fallback mode will be used (double shot possible)", 7, "triangle-alert")
-			return
-		end
-		local ok = pcall(function()
-			local oldNamecall
-			oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-				local method = getnamecallmethod()
-				if method == "FireServer" and self == GunEvent and silentAimOn then
-					local args = {...}
-					if args[1] == "Hit" and targetPart and targetPart.Parent then
-						local char = LocalPlayer.Character
-						local head = char and char:FindFirstChild("Head")
-						local startPos = head and head.Position or targetPart.Position
-						local hitPos = targetPart.Position
-						local normal = hitPos - startPos
-						if normal.Magnitude > 0.001 then normal = normal.Unit else normal = Vector3.new(0, 1, 0) end
-						args[3] = targetPart
-						args[4] = hitPos
-						args[5] = normal
-						args[6] = {
-							Start = startPos,
-							Offset = CFrame.new(targetPart.Position):ToObjectSpace(CFrame.new(hitPos)),
-						}
-						return oldNamecall(self, unpack(args))
+			local char = LocalPlayer.Character
+			if not char or char:GetAttribute("GunReload") then continue end
+
+			--// musket harus dipegang (equipped)
+			local tool = char:FindFirstChild("Musket")
+			if not tool then continue end
+
+			--// auto reload saat peluru habis
+			local loaded = tool:GetAttribute("Loaded")
+			if loaded == false then
+				pcall(function() GunEvent:FireServer("Reload") end)
+				task.wait(0.6)
+				continue
+			elseif loaded ~= true then
+				continue
+			end
+
+			local head = char:FindFirstChild("Head")
+			local myPos = head and head.Position or char:GetPivot().Position
+
+			--// 1) PRIORITAS: target yang dipilih (Execute) selama masih dalam range
+			local chosenPart = nil
+			if selectedPlayer then
+				local c = selectedPlayer.Character
+				local hum = c and c:FindFirstChildOfClass("Humanoid")
+				local part = c and (c:FindFirstChild("Head") or c:FindFirstChild("Torso") or c:FindFirstChild("UpperTorso") or c:FindFirstChild("HumanoidRootPart"))
+				if hum and hum.Health > 0 and part and (myPos - part.Position).Magnitude <= autoShootRange then
+					chosenPart = part
+				end
+			end
+
+			--// 2) fallback: musuh terdekat dalam range
+			if not chosenPart then
+				local bestDist = autoShootRange
+				for _, p in ipairs(Players:GetPlayers()) do
+					if p ~= LocalPlayer and p.Character then
+						local hum = p.Character:FindFirstChildOfClass("Humanoid")
+						local part = p.Character:FindFirstChild("Head") or p.Character:FindFirstChild("Torso") or p.Character:FindFirstChild("UpperTorso") or p.Character:FindFirstChild("HumanoidRootPart")
+						if hum and hum.Health > 0 and part then
+							local d = (myPos - part.Position).Magnitude
+							if d < bestDist then bestDist = d chosenPart = part end
+						end
 					end
 				end
-				return oldNamecall(self, ...)
-			end))
-		end)
-		if ok then
-			hookInstalled = true
-		else
-			Notify("Silent Aim", "Hook failed - fallback mode will be used (double shot possible)", 7, "triangle-alert")
-		end
-	end)
+			end
 
-	--// FALLBACK (tanpa hook): saat Musket activated + Aiming, kirim tembakan
-	--// sendiri ke target pakai ShootKey + GunEvent (tembakan bisa dobel)
-	local function fireSilentShot()
-		if not (silentAimOn and GunEvent and ShootKey and targetPart and targetPart.Parent) then return false end
-		local char = LocalPlayer.Character
-		if not char or char:GetAttribute("GunReload") then return false end
-		if not char:GetAttribute("Aiming") then return false end
-		local tool = char:FindFirstChild("Musket")
-		if not tool or not tool:GetAttribute("Loaded") then return false end
-		pcall(function()
-			local key = ShootKey:InvokeServer()
-			local head = char:FindFirstChild("Head")
-			local startPos = head and head.Position or targetPart.Position
-			local hitPos = targetPart.Position
-			local normal = hitPos - startPos
-			if normal.Magnitude > 0.001 then normal = normal.Unit else normal = Vector3.new(0, 1, 0) end
-			GunEvent:FireServer("Hit", key, targetPart, hitPos, normal, {
-				Start = startPos,
-				Offset = CFrame.new(targetPart.Position):ToObjectSpace(CFrame.new(hitPos)),
-			})
-		end)
-		return true
-	end
-
-	task.spawn(function()
-		while true do
-			task.wait(0.5)
-			if Library._destroyed then return end
-			if not hookInstalled then
-				local char = LocalPlayer.Character
-				local tool = char and char:FindFirstChild("Musket")
-				if tool and not tool:GetAttribute("RNET_SilentAimHooked") then
-					pcall(function()
-						tool:SetAttribute("RNET_SilentAimHooked", true)
-						tool.Activated:Connect(function()
-							task.wait(0.08)
-							pcall(fireSilentShot)
-						end)
-					end)
-				end
+			--// tembak: ShootKey token -> GunEvent "Hit" ke posisi target
+			if chosenPart then
+				pcall(function()
+					local key = ShootKey:InvokeServer()
+					local hitPos = chosenPart.Position
+					local normal = hitPos - myPos
+					if normal.Magnitude > 0.001 then normal = normal.Unit else normal = Vector3.new(0, 1, 0) end
+					GunEvent:FireServer("Hit", key, chosenPart, hitPos, normal, {
+						Start = myPos,
+						Offset = CFrame.new(chosenPart.Position):ToObjectSpace(CFrame.new(hitPos)),
+					})
+				end)
+				task.wait(0.9)
 			end
 		end
 	end)
 
 	table.insert(Window._extraCleanups, function()
-		silentAimOn = false
+		autoShootOn = false
 		clearAimESP()
 	end)
 end
@@ -3334,7 +3621,6 @@ do
 	end
 
 	Target:CreateSection("Auto Chase")
-	Target:CreateParagraph({Title = "INFORMATION", Icon = "info", Content = "Detects the nearest player, if they are inside the trigger range it teleports you right behind them (facing their back).\nKeep the distances small - teleport too far and the anti-cheat returns you to your old position."})
 
 	Target:CreateToggle({
 		Name = "Auto Chase (Behind Nearest Player)",
