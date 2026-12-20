@@ -1,5 +1,15 @@
---[[ Ro-netrium Hub - Survive Area 51 V3.9 ]]
+--[[ Ro-netrium Hub - Survive Area 51 V4.0 ]]
 --[[ Powered by Ro-Netrium Library V5.9.1 ]]
+--[[ V4.0 CHANGES:
+     1. Supply Detector: notification "In 10 seconds the Supply Drop will
+        come, get ready" when the spawn countdown reaches the last 10s
+        (once per spawn cycle, re-armed on every new spawn).
+     2. Event Monitor "Next In": FIXED 120s countdown (event every 120s).
+        While an event is live - or when the countdown hits 0 - the row
+        shows "Event Starting (Portal)" / "Event Starting (Random)".
+     3. Event Monitor Status row -> "Portal Active": counts up while the
+        portal map is in the workspace, becomes '-' the moment the map is
+        removed, restarts at 0 when the next portal appears. ]]
 
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
@@ -573,9 +583,21 @@ local EVENT_CYCLE = {
     { name = "CorruptedZone",    kind = "Portal",      gun = "RGB",               markers = { { nil, "CorruptedZone" } } },
 }
 
+--// [V4.0] EVENT INTERVAL: a new event (Portal or RandomEvent) starts every
+--// 120 seconds. "Next In" now runs on this FIXED 120s countdown - the old
+--// best-effort game-GUI timer read (epScanGameTimer) is REMOVED:
+--//   - no event live  -> "Next In: 120s" ... "Next In: 1s" (the countdown
+--//     restarts the moment the active map is removed from the workspace)
+--//   - event live / countdown finished -> "Event Starting (Portal)" or
+--//     "Event Starting (Random)" (the kind follows the event on the map)
+local EVENT_INTERVAL = 120
+
 local UserInputService = game:GetService("UserInputService")
 
-local epState = { seqPos = nil, activeIdx = nil, activeKey = nil, activeName = nil, activeSince = nil }
+--// [V4.0] nextAnchor = os.clock() moment the last active map was removed
+--// from the workspace (the fixed 120s "Next In" countdown starts there;
+--// initialized to script load until the first event close is detected).
+local epState = { seqPos = nil, activeIdx = nil, activeKey = nil, activeName = nil, activeSince = nil, nextAnchor = os.clock() }
 local epSeen = {}
 
 local function epMarkerPresent(slot)
@@ -609,6 +631,12 @@ local function epFmt(sec)
     return sec .. "s"
 end
 
+--// [V4.0] seconds-only format for the fixed 120s event countdown
+--// ("Next In: 120s" ... "Next In: 1s")
+local function epFmtSec(sec)
+    return math.max(0, math.floor(sec)) .. "s"
+end
+
 local function epScan()
     local now = os.clock()
     local present = {}
@@ -634,6 +662,9 @@ local function epScan()
         if epState.activeKey then
             -- remember where we are in the cycle (used for the next-map prediction)
             epState.seqPos = epState.activeIdx
+            --// [V4.0] the previous event just CLOSED (its map was removed from
+            --// the workspace): restart the fixed 120s "Next In" countdown NOW
+            epState.nextAnchor = now
         end
         epState.activeKey = activeKey
         epState.activeIdx = activeKey and epResolveIdx(activeKey) or nil
@@ -657,33 +688,6 @@ local function epPredictNext()
     return out
 end
 
---// best-effort: read the game's own event countdown from PlayerGui labels
-local EP_TIMER_KEYWORDS = { "event", "portal", "next", "boss", "map", "wave", "RandomEvent" }
-local function epScanGameTimer()
-    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if not pg then return nil end
-    local best, bestScore = nil, 0
-    for _, gui in ipairs(pg:GetChildren()) do
-        if gui:IsA("ScreenGui") then
-            for _, d in ipairs(gui:GetDescendants()) do
-                if d:IsA("TextLabel") and type(d.Text) == "string" then
-                    local t = d.Text
-                    if #t > 0 and #t < 60
-                        and (t:find("%d+:%d%d") or t:find("%d+%s*[Ss]ec") or t:find("%d+%s*[Mm]in")) then
-                        local lower = string.lower(t)
-                        local score = 1
-                        for _, kw in ipairs(EP_TIMER_KEYWORDS) do
-                            if lower:find(kw, 1, true) then score += 2 break end
-                        end
-                        if score > bestScore then best, bestScore = t, score end
-                    end
-                end
-            end
-        end
-    end
-    return best
-end
-
 --// [V3.8] EVENT MONITOR = BUILT-IN LIBRARY PANEL (live Paragraph)
 --// The old custom ScreenGui floating panel is gone: the live status is now
 --// written into a paragraph element below (uses the library's own UI).
@@ -697,6 +701,14 @@ local eventPara = MainTab:CreateParagraph({
 --// really exists in the workspace and reset to '-' the moment it closes.
 --// [V3.8] everything is written into the BUILT-IN library paragraph and
 --// the next-map prediction stays visible even when nothing is active.
+--// [V4.0] NEW ROWS:
+--//   - "Portal Active" (Status row): counts up while the portal map is
+--//     really in the workspace, becomes '-' the moment the map is removed
+--//     and starts at 0 again when the next portal appears.
+--//   - "Next In": FIXED 120s countdown (one event every 120s). While an
+--//     event is live - or when the countdown hits 0 - the row shows
+--//     "Event Starting (Portal)" / "Event Starting (Random)", the kind
+--//     follows the event that is really on the map.
 local function epUpdate()
     epScan()
     local now = os.clock()
@@ -704,24 +716,42 @@ local function epUpdate()
     if epState.activeIdx then
         local slot = EVENT_CYCLE[epState.activeIdx]
         lines[#lines + 1] = "Map: " .. slot.name .. "  |  Gun: " .. slot.gun
-        lines[#lines + 1] = "Type: " .. slot.kind .. "  |  Status: Active " .. epFmt(now - (epState.activeSince or now))
+        if slot.kind == "Portal" then
+            lines[#lines + 1] = "Type: " .. slot.kind .. "  |  Portal Active: " .. epFmt(now - (epState.activeSince or now))
+        else
+            -- random events have no portal map in the workspace
+            lines[#lines + 1] = "Type: " .. slot.kind .. "  |  Portal Active: -"
+        end
     else
         lines[#lines + 1] = "Map: -  |  Gun: -"
-        lines[#lines + 1] = "Type: -  |  Status: No portal / event on the map"
+        lines[#lines + 1] = "Type: -  |  Portal Active: -"
     end
     local preds = epPredictNext()
-    if preds then
-        local names, guns, kinds = {}, {}, {}
-        for _, idx in ipairs(preds) do
-            local s = EVENT_CYCLE[idx]
-            table.insert(names, s.name)
-            table.insert(guns, s.gun)
-            table.insert(kinds, s.kind)
-        end
-        lines[#lines + 1] = "Next map: " .. table.concat(names, " / ")
-        lines[#lines + 1] = "Next gun: " .. table.concat(guns, " / ") .. "  (" .. table.concat(kinds, " / ") .. ")"
-        if epState.activeIdx then
-            lines[#lines + 1] = "Next in: " .. (epScanGameTimer() or "unknown")
+    local names, guns, kinds = {}, {}, {}
+    for _, idx in ipairs(preds) do
+        local s = EVENT_CYCLE[idx]
+        table.insert(names, s.name)
+        table.insert(guns, s.gun)
+        table.insert(kinds, s.kind)
+    end
+    lines[#lines + 1] = "Next map: " .. table.concat(names, " / ")
+    lines[#lines + 1] = "Next gun: " .. table.concat(guns, " / ") .. "  (" .. table.concat(kinds, " / ") .. ")"
+    --// [V4.0] "Next In" row: fixed 120s countdown / "Event Starting" text
+    if epState.activeIdx then
+        -- an event is live RIGHT NOW -> announce it (kind follows the live event)
+        local liveKind = EVENT_CYCLE[epState.activeIdx].kind == "Portal" and "Portal" or "Random"
+        lines[#lines + 1] = "Next In: Event Starting (" .. liveKind .. ")"
+    else
+        -- no event live -> 120s countdown from the moment the last map was removed
+        local remaining = EVENT_INTERVAL - (now - (epState.nextAnchor or now))
+        if remaining > 0 then
+            lines[#lines + 1] = "Next In: " .. epFmtSec(remaining)
+        else
+            -- countdown finished: the next event is due NOW - announce it with
+            -- the predicted kind until its marker really appears in the workspace
+            local dueSlot = EVENT_CYCLE[preds[1]]
+            local dueKind = dueSlot.kind == "Portal" and "Portal" or "Random"
+            lines[#lines + 1] = "Next In: Event Starting (" .. dueKind .. ")"
         end
     end
     pcall(function() eventPara:Set({ Content = table.concat(lines, "\n") }) end)
@@ -729,7 +759,7 @@ end
 
 local eventPanelToggle = MainTab:CreateToggle({
     Name = "Show Event Monitor (Panel)", Icon = "timer", Flag = "EventPanel", Default = true,
-    Tooltip = "BUILT-IN panel (live paragraph): Map / Gun / Type / Status appear ONLY while a portal or event really exists in the workspace and reset to '-' when it closes. FIXED prediction: the next map (with its gun) stays visible after the event closes, based on the event cycle, and 2 maps are shown when a RandomEvent can be skipped. Updates every 1s.",
+    Tooltip = "BUILT-IN panel (live paragraph): Map / Gun / Type appear ONLY while a portal or event really exists in the workspace. [V4.0] Portal Active: counts up while the portal map is in the workspace, becomes '-' the moment it is removed. [V4.0] Next In: FIXED 120s countdown (event every 120s) that restarts when the active map is removed; while an event is live - or when the countdown hits 0 - the row shows 'Event Starting (Portal)' / 'Event Starting (Random)' depending on the event. Prediction: the next map (with its gun) stays visible after the event closes, 2 maps are shown when a RandomEvent can be skipped. Updates every 1s.",
     Callback = function(v)
         if v then
             StartLoop("EventPanelTick", 1, epUpdate)
@@ -753,6 +783,9 @@ end
 --// resets to 0 when the NEXT supply spawns. A new "Next in:" row
 --// counts down to the next spawn using the game's documented spawn
 --// interval (120s / 2 minutes).
+--// [V4.0] NEW: 10s spawn warning - when the "Next in:" countdown reaches
+--// the last 10 seconds, the notification "In 10 seconds the Supply Drop
+--// will come, get ready" pops up ONCE per spawn cycle.
 --// ==========================================================
 MainTab:CreateSection("Supply Detector")
 
@@ -771,6 +804,12 @@ local SUPPLY_SPAWN_INTERVAL = 180
 --// Status/Time keeps running after someone takes the supply.
 local spFirstSeen = {}     -- [supply Instance] = os.clock() when first detected
 local spLastSpawnAt = nil  -- os.clock() of the newest supply spawn (survives pickup)
+
+--// [V4.0] 10s SPAWN WARNING: fires ONCE per spawn cycle, when the
+--// "Next in" countdown reaches the last 10 seconds. Re-armed every
+--// time a new supply spawns.
+local SUPPLY_WARN_SECONDS = 10
+local spWarned = false
 
 local function findSupplyObjects()
     -- returns { SupplyCrate = {obj,...}, SupplyBall = {obj,...} }
@@ -833,7 +872,9 @@ local supplyPara = MainTab:CreateParagraph({
 --//   - starts at 0 the moment a supply spawns (never-seen instance detected)
 --//   - KEEPS counting even when the supply is taken by someone else
 --//   - resets to 0 only when the NEXT supply spawns
---//   - "Next in:" counts down the 120s spawn interval from the last spawn
+--//   - "Next in:" counts down the spawn interval from the last spawn
+--//   - [V4.0] "Next in:" reaching the last 10s -> warning notification
+--//     "In 10 seconds the Supply Drop will come, get ready" (once per cycle)
 local function spUpdate()
     local found = findSupplyObjects()
     local hrp = getHRP()
@@ -862,6 +903,7 @@ local function spUpdate()
     end
     if newSpawn then
         spLastSpawnAt = now  -- the cycle timer restarts from 0
+        spWarned = false     --// [V4.0] re-arm the 10s warning for the new cycle
     end
     -- forget taken/destroyed supplies - the TIMER itself keeps running
     for obj in pairs(spFirstSeen) do
@@ -882,6 +924,14 @@ local function spUpdate()
         local remaining = SUPPLY_SPAWN_INTERVAL - elapsed
         lines[#lines + 1] = "Status: Spawned " .. epFmt(elapsed) .. " ago"
         lines[#lines + 1] = "Next in: " .. (remaining > 0 and epFmt(remaining) or "Due now!")
+        --// [V4.0] 10-second supply warning: fires ONCE per spawn cycle
+        --// when the countdown reaches the last 10 seconds.
+        if not spWarned and remaining > 0 and remaining <= SUPPLY_WARN_SECONDS then
+            spWarned = true
+            pcall(function()
+                Library:Notify("In 10 seconds the Supply Drop will come, get ready", 5, "Ro-netrium", "package")
+            end)
+        end
     else
         lines[#lines + 1] = "Status: -  |  Next in: -"
     end
@@ -890,7 +940,7 @@ end
 
 local supplyPanelToggle = MainTab:CreateToggle({
     Name = "Show Supply Detector (Panel)", Icon = "package", Flag = "SupplyPanel", Default = true,
-    Tooltip = "BUILT-IN panel (live paragraph): live workspace check for SupplyCrate / SupplyBall (must contain SupplyScript). Type and Studs show only while a supply is on the map. Status is a PERSISTENT cycle timer: starts at 0 when a supply spawns, KEEPS RUNNING after someone takes it, resets only when the next supply spawns. Next in: counts down to the next spawn (cycle per the game description). Updates every 0.5s.",
+    Tooltip = "BUILT-IN panel (live paragraph): live workspace check for SupplyCrate / SupplyBall (must contain SupplyScript). Type and Studs show only while a supply is on the map. Status is a PERSISTENT cycle timer: starts at 0 when a supply spawns, KEEPS RUNNING after someone takes it, resets only when the next supply spawns. Next in: counts down to the next spawn. [V4.0] NEW: when the countdown reaches the last 10 seconds, the notification 'In 10 seconds the Supply Drop will come, get ready' pops up ONCE per spawn cycle. Updates every 0.5s.",
     Callback = function(v)
         if v then
             StartLoop("SupplyPanelTick", 0.5, spUpdate)
@@ -2291,9 +2341,9 @@ Library:Notify("Script loaded " .. acRemoved .. " AC decoys destroyed", 5, "Ro-n
 
 -- Instant Click Activeted
 for i,v in pairs(game:GetService("Workspace"):GetDescendants()) do
-	if v:IsA("ProximityPrompt") then
-		v["HoldDuration"] = 0
-	end
+        if v:IsA("ProximityPrompt") then
+                v["HoldDuration"] = 0
+        end
 end
  
  
