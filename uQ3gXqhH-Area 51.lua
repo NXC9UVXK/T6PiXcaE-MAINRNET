@@ -1,16 +1,5 @@
---[[ Ro-netrium Hub - Survive Area 51 V3.8 ]]
+--[[ Ro-netrium Hub - Survive Area 51 V3.9 ]]
 --[[ Powered by Ro-Netrium Library V5.9.1 ]]
---[[ V3.8 CHANGELOG:
-    - Kill-Aura = MULTI-GUN: auto-equips ALL guns, EVERY gun fires its own
-      InflictTarget packet at every mob in range (range slider, default 40 studs)
-      -> no longer only 1 weapon dealing damage (packet / multi-instance method)
-    - Auto Farm Money = same multi-gun packet method + auto-equips all guns
-    - Fixed Equip All Guns (Mobile): every gun now deals damage, not just 1
-    - Kill All Monsters (MvS) toggle + Kill All Monsters (Once) button REMOVED
-    - Event Monitor + Supply Detector now use the BUILT-IN library panel
-      (live auto-updating paragraphs) instead of the custom ScreenGui panels
-    - Event Prediction improved: prediction stays visible after the event
-      closes (last known cycle position) and works before the first event ]]
 
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
@@ -46,7 +35,7 @@ local Window = Library:CreateWindow({
     Subtitle = "By Zaycapcay & Zeutron Team | " .. execName,
     Tags = {
         { Text = "Area 51", Icon = "gamepad-2", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.new(0, 0, 0) },
-        { Text = "RNET-A15", Icon = "sparkles", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
+        { Text = "RNET-A24", Icon = "sparkles", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
         { Text = "NEW PATCH", Icon = "sparkles", Color = Color3.fromRGB(7, 255, 0), TextColor = Color3.new(0, 0, 0) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
@@ -135,11 +124,26 @@ local function StartLoop(key, interval, fn)
 end
 local function StopLoop(key) Loops[key] = false end
 
-local function LoopToggle(tab, name, icon, flag, tooltip, interval, fn)
+local function LoopToggle(tab, name, icon, flag, tooltip, interval, fn, onDisable)
     return tab:CreateToggle({
         Name = name, Icon = icon, Flag = flag, Default = false, Tooltip = tooltip,
         Callback = function(v)
-            if v then StartLoop(flag, interval, fn) else StopLoop(flag) end
+            if v then
+                StartLoop(flag, interval, fn)
+            else
+                StopLoop(flag)
+                --// [V3.9] optional toggle-off action (auto unequip all tools
+                --// for Kill-Aura / Auto Farm / Equip All Guns Mobile).
+                --// Delayed so the last loop pass can finish first, and
+                --// skipped if the toggle is turned back on during the delay.
+                if type(onDisable) == "function" then
+                    task.delay(0.25, function()
+                        if not Library._destroyed and not Library.Flags[flag] then
+                            pcall(onDisable)
+                        end
+                    end)
+                end
+            end
         end,
     })
 end
@@ -212,6 +216,66 @@ local function equipAllGuns()
     return n
 end
 
+--// ==========================================================
+--// [V3.9] HEAL + UNEQUIP HELPERS
+--// - equipCleansedRifle(): HOLD the Cleansed Rifle (backpack ->
+--//   character, re-held every pass so it returns after respawn or
+--//   after switching tools)
+--// - healPackets(): multi-bullet heal packet method - the rifle's OWN
+--//   InflictTarget remote is fired `packets` times per target (1 fire
+--//   = 1 heal bullet). Packet count follows the Kill-Aura method:
+--//   1 packet per owned gun. The rifle does NO damage to monsters -
+--//   it only adds HP to players - so targets are PLAYERS: the whole
+--//   server (you included) gets healed and your HP out-scales the
+--//   monster damage you take.
+--// - unequipAllTools(): puts EVERY tool on the character back into
+--//   the backpack (toggle-off cleanup for Kill-Aura / Auto Farm /
+--//   Equip All Guns Mobile).
+--// ==========================================================
+local function equipCleansedRifle()
+    local c = getChar()
+    if not c then return nil end
+    local rifle = getGunTool("Cleansed Rifle", false)
+    if rifle and rifle.Parent ~= c then
+        rifle.Parent = c
+    end
+    return rifle
+end
+
+local function healPackets(humanoid, head, rifle, packets)
+    if not rifle or not humanoid or not humanoid.Parent or not head then return 0 end
+    if type(packets) ~= "number" or packets < 1 then packets = 1 end
+    local remote = findPath(rifle, "GunScript_Server", "InflictTarget")
+    if not remote then return 0 end
+    local fired = 0
+    for _ = 1, packets do
+        pcall(function()
+            remote:FireServer("Head", humanoid, head, rifle, HIT_VECTOR)
+        end)
+        fired += 1
+    end
+    return fired
+end
+
+local function unequipAllTools()
+    local c = getChar()
+    local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if not c or not bp then return 0 end
+    local n = 0
+    for _, tool in ipairs(c:GetChildren()) do
+        if tool:IsA("Tool") then
+            tool.Parent = bp
+            n += 1
+        end
+    end
+    return n
+end
+
+local function unequipAllToolsNotify()
+    local n = unequipAllTools()
+    if n > 0 then notify("Unequipped " .. n .. " tools", "info") end
+end
+
 -- ONE hit from EVERY gun at ONE target (multi-instance damage packets)
 local function allGunsInflict(humanoid, head)
     if not humanoid or not humanoid.Parent or not head then return 0 end
@@ -259,6 +323,15 @@ local function destroyACParts()
             n += 1
         end
     end
+    --// [V3.9] also delete Workspace.Ground.Entrance (requested removal)
+    local groundModel = Workspace:FindFirstChild("Ground")
+    if groundModel then
+        local entrance = groundModel:FindFirstChild("Entrance")
+        if entrance then
+            pcall(function() entrance:Destroy() end)
+            n += 1
+        end
+    end
     return n
 end
 
@@ -271,7 +344,7 @@ MainTab:CreateSection("Anti-Cheat Cleanup")
 
 MainTab:CreateButton({
     Name = "Destroy AC Decoys (Once)", Icon = "trash-2",
-    Tooltip = "Already runs automatically once on script load. Click manually only if decoys respawn.",
+    Tooltip = "Already runs automatically once on script load. Also deletes Ground.Entrance. Click manually only if decoys/entrance respawn.",
     Callback = function()
         local n = destroyACParts()
         notify("Destroyed " .. n .. " AC decoys", "check-circle")
@@ -280,7 +353,7 @@ MainTab:CreateButton({
 
 MainTab:CreateParagraph({
     Title = "Decoys vs Real Supplies",
-    Content = "The 3 supply-like named objects + child #160 at map start are ANTI-CHEAT decoys, so they are destroyed once on load. REAL supplies that spawn afterwards remain and can be collected via the Supply buttons in the Misc tab.",
+    Content = "The 3 supply-like named objects + child #160 at map start are ANTI-CHEAT decoys, so they are destroyed once on load. Ground.Entrance is deleted on load too (V3.9). REAL supplies that spawn afterwards remain and can be collected via the Supply buttons in the Misc tab.",
     Icon = "info",
 })
 
@@ -365,14 +438,15 @@ LoopToggle(MainTab, "Bypass Anti-Cheat 2 (Legacy)", "shield", "BypassAC2",
         fireTouch(ensureBypassPart())
     end)
 
+
 --[[
-    SAFE RESPAWN TELEPORT (2-STAGE)
+    SAFE RESPAWN TELEPORT (SINGLE POINT)
     Integrated with Library.Flags.SafeRespawn toggle
+    FIX: Stage 2 + delay dihapus total. Tidak ada lagi referensi
+         STAGE_2 nil yang bikin error & guard stuck.
 ]]
 
-local STAGE_1 = CFrame.new(624, 1149, 750)
-local STAGE_2 = CFrame.new(604, 982, 750)
-local DELAY   = 3
+local RESPAWN_CFRAME = CFrame.new(624, 1149, 750)
 
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
@@ -384,39 +458,27 @@ local function playSafeRespawnRoute(char)
     if safeRespawnBusy then return end
     -- Cek flag LIBRARY, bukan hardcode
     if not (Library and Library.Flags and Library.Flags.SafeRespawn) then return end
-    
+
     safeRespawnBusy = true
     task.spawn(function()
         local hrp = char:WaitForChild("HumanoidRootPart", 10)
         if not hrp then safeRespawnBusy = false return end
-        
+
         -- Tunggu karakter fully loaded
         task.wait(0.35)
-        
-        -- Double-check flag (user mungkin matikan saat loading)
+
+        -- Double-check flag (user mungkin matikan toggle saat loading)
         if not (Library and Library.Flags and Library.Flags.SafeRespawn) then
             safeRespawnBusy = false
             return
         end
-        
+
+        -- TELEPORT SEKALI: (624, 1149, 750)
         local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum and hum.Health > 0 then
-            -- STAGE 1
-            hrp.CFrame = STAGE_1
-            
-            -- DELAY 3 DETIK
-            task.wait(DELAY)
-            
-            -- Re-check: karakter masih hidup? flag masih on?
-            if hum.Health > 0 and Library and Library.Flags and Library.Flags.SafeRespawn then
-                hrp = char:FindFirstChild("HumanoidRootPart")
-                if hrp then
-                    -- STAGE 2
-                    hrp.CFrame = STAGE_2
-                end
-            end
+        if hum and hum.Health > 0 and hrp.Parent then
+            hrp.CFrame = RESPAWN_CFRAME
         end
-        
+
         safeRespawnBusy = false
     end)
 end
@@ -424,7 +486,7 @@ end
 local function connectSafeRespawn()
     if safeRespawnConn then return end
     safeRespawnConn = LocalPlayer.CharacterAdded:Connect(playSafeRespawnRoute)
-    
+
     -- Kalau karakter sudah ada saat toggle dinyalakan, langsung jalankan
     local char = LocalPlayer.Character
     if char and char:FindFirstChild("HumanoidRootPart") then
@@ -441,20 +503,20 @@ local function disconnectSafeRespawn()
 end
 
 -- ============================================================
--- INTEGRASI DENGAN UI TOGGLE KAMU
+-- INTEGRASI DENGAN UI TOGGLE
 -- ============================================================
 MainTab:CreateToggle({
     Name = "Safe Respawn Teleport",
     Icon = "map-pin",
     Flag = "SafeRespawn",
     Default = true,
-    Tooltip = "On respawn: TP TO (624,1149,750) → 3s → (604,982,750)",
+    Tooltip = "On respawn: instantly teleports you to (624, 1149, 750) only. Turn off for normal spawn.",
     Callback = function(v)
         if v then connectSafeRespawn() else disconnectSafeRespawn() end
     end,
 })
 
--- Hook default state (library kadang tidak fire callback untuk default value)
+-- PENTING: hook default ON (library TIDAK fire callback untuk Default)
 if Library.Flags == nil or Library.Flags.SafeRespawn == nil or Library.Flags.SafeRespawn == true then
     connectSafeRespawn()
 end
@@ -854,7 +916,7 @@ MiscTab:CreateSection("Farm & Combat")
 --// EVERY gun fires its own InflictTarget packet at every mob (each gun =
 --// its own damage instance, not just the held tool)
 LoopToggle(MiscTab, "Auto Farm Money", "banknote", "AutoFarm",
-    "MULTI-GUN method: auto-equips all guns from the backpack, then EVERY gun fires its own damage packet at every mob (1 pass / 0.25s)", 0.25, function()
+    "MULTI-GUN method: auto-equips all guns from the backpack, then EVERY gun fires its own damage packet at every mob (1 pass / 0.25s). Toggle OFF auto-unequips ALL tools", 0.25, function()
         local char = getChar()
         if not char then return end
         equipAllGuns()
@@ -868,7 +930,7 @@ LoopToggle(MiscTab, "Auto Farm Money", "banknote", "AutoFarm",
                 end
             end
         end
-    end)
+    end, unequipAllToolsNotify)
 
 --// [V3.8] Kill All Monsters (MvS) toggle + Kill All Monsters (Once) button
 --// REMOVED - superseded by the multi-gun Kill-Aura (Gun Mods tab) which
@@ -883,32 +945,42 @@ LoopToggle(MiscTab, "Auto S.M.M Buttons", "zap", "AutoSMM",
         end
     end)
 
+--// [V3.9] Spam Heal Players Nearby - Kill-Aura packet method, but for
+--// HEALING: auto-HOLDS the Cleansed Rifle, then every pass fires the
+--// rifle's own InflictTarget remote at EVERY player in the server (you
+--// included) once per owned gun (multi-bullet packets, 1 pass / 0.25s).
+--// Firing it at monsters gives no damage - the rifle only adds HP to
+--// players - so this keeps the whole server alive under monster attacks.
 LoopToggle(MiscTab, "Spam Heal Players Nearby", "heart", "SpamHeal",
-    "Requires Cleansed Rifle in inventory/equipped", 0.37, function()
-        local tool = getGunTool("Cleansed Rifle", false)
-        if not tool then return end
+    "[V3.9] Auto-holds the Cleansed Rifle, then heals the WHOLE server (you included) with multi-bullet packets: the rifle's InflictTarget remote fires once per owned gun every 0.25s pass, so the heal out-scales monster damage. Monsters take nothing - the rifle only heals players.", 0.25, function()
+        local rifle = equipCleansedRifle()
+        if not rifle then return end
+        local packets = math.max(1, #getAllGuns())
         for _, plr in ipairs(Players:GetPlayers()) do
             local c = plr.Character
             local hum = c and c:FindFirstChildOfClass("Humanoid")
-            if hum and c:FindFirstChild("Head") then
-                inflict(tool, hum)
+            local head = c and c:FindFirstChild("Head")
+            if hum and head then
+                healPackets(hum, head, rifle, packets)
             end
         end
     end)
 
 MiscTab:CreateButton({
     Name = "Heal Players Once", Icon = "heart",
-    Tooltip = "One-click version of Spam Heal (requires Cleansed Rifle)",
+    Tooltip = "One-click version of Spam Heal: equips the Cleansed Rifle, then fires multi-bullet heal packets (1 packet per owned gun) at every player in the server",
     Callback = function()
-        local tool = getGunTool("Cleansed Rifle", false)
-        if not tool then notify("Cleansed Rifle not found!", "x-circle") return end
+        local rifle = equipCleansedRifle()
+        if not rifle then notify("Cleansed Rifle not found!", "x-circle") return end
+        local packets = math.max(1, #getAllGuns())
         local n = 0
         for _, plr in ipairs(Players:GetPlayers()) do
             local c = plr.Character
             local hum = c and c:FindFirstChildOfClass("Humanoid")
-            if hum and c:FindFirstChild("Head") then inflict(tool, hum) n += 1 end
+            local head = c and c:FindFirstChild("Head")
+            if hum and head then healPackets(hum, head, rifle, packets) n += 1 end
         end
-        notify("Healed " .. n .. " players", "check-circle")
+        notify("Healed " .. n .. " players (" .. packets .. " packets each)", "check-circle")
     end,
 })
 
@@ -1595,7 +1667,7 @@ GunTab:CreateSection("Combat")
 local killAuraRange = 40
 
 local killAuraToggle = LoopToggle(GunTab, "Kill-Aura", "target", "KillAura",
-    "MULTI-GUN method: auto-equips ALL guns, then every gun deals its own damage to every mob in range (pass every 0.03s). Range = slider below (default 40 studs).", 0.03, function()
+    "MULTI-GUN method: auto-equips ALL guns, then every gun deals its own damage to every mob in range (pass every 0.03s). Range = slider below (default 40 studs). Toggle OFF auto-unequips ALL tools.", 0.03, function()
         local char = getChar()
         if not char then return end
         local hrp = char:FindFirstChild("HumanoidRootPart")
@@ -1620,7 +1692,7 @@ local killAuraToggle = LoopToggle(GunTab, "Kill-Aura", "target", "KillAura",
         for _, t in ipairs(targets) do
             allGunsInflict(t.hum, t.head)
         end
-    end)
+    end, unequipAllToolsNotify)
 
 GunTab:CreateSlider({
     Name = "Kill Aura Range", Icon = "gauge", Flag = "KillAuraRange",
@@ -1730,7 +1802,7 @@ GunTab:CreateKeybind({
 --// Kill-Aura / Auto Farm fire EVERY gun's own InflictTarget packet
 --// (equipped guns AND backpack guns), not just the held tool.
 LoopToggle(GunTab, "Equip All Guns (Mobile)", "smartphone", "EquipAllMobile",
-    "Auto equip ALL guns from the backpack (for mobile). FIXED: every gun now deals its own damage (multi-gun packets) in Kill-Aura / Auto Farm, not just 1.", 0.1, function()
+    "Auto equip ALL guns from the backpack (for mobile). FIXED: every gun now deals its own damage (multi-gun packets) in Kill-Aura / Auto Farm, not just 1. Toggle OFF auto-unequips ALL tools.", 0.1, function()
         local c = getChar()
         local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
         if not c or not bp then return end
@@ -1739,7 +1811,7 @@ LoopToggle(GunTab, "Equip All Guns (Mobile)", "smartphone", "EquipAllMobile",
                 tool.Parent = c
             end
         end
-    end)
+    end, unequipAllToolsNotify)
 
 --// ==========================================================
 --// PART 1/2 DONE — PASTE PART 2/2 RIGHT BELOW THIS LINE
