@@ -2,8 +2,8 @@
 --// RO-NETRIUM (English) + Plutonium ports
 --// Ports: Multi Kill Auras, No Cooldown (Plutonium), Skybox,
 --//        Custom Skin (all tools), Hitbox Pickaxe
---// New: Auto Chase, Kill All (Stealer Health - StopSign), Auto Shoot Musket,
---//      Auto Heal (Stealer Method), Hitbox Knife + Auto Throw Knife, More Skins
+--// New: Auto Chase, Kill All (Stealer Health - StopSign),
+--//      Auto Heal (Stealer Method), Hitbox Knife, More Skins
 --// V5: Kill All noclip ON/OFF, STAT panel = built-in Quick Bar style,
 --//      Guide tab (all info), skip unkillable target (auto switch)
 --// All features wrapped in do...end scopes (no local-limit issues)
@@ -281,7 +281,6 @@ Guide:CreateParagraph({Title = "Script Tool", Icon = "info", Content = "All the 
 Guide:CreateParagraph({Title = "Teleporter", Icon = "info", Content = "Make sure your character is on the ground (hovering = you die to the anti-fly detection).\nTeleport duration to reach the destination is 7 seconds."})
 Guide:CreateSection("Target & Player")
 Guide:CreateParagraph({Title = "Choose Target", Icon = "info", Content = "Choose your target (ESP only, does not include teleport), use teleport to reach them, then kill with the keybind or auto kill toggle. Refresh the username target if a new player joins.\nOne Hit needs more weapons: 3-5 weapons for one-hit kills."})
-Guide:CreateParagraph({Title = "Musket Auto Shoot", Icon = "info", Content = "Pick a target + press Execute: ESP appears on the target player (auto shoot prioritizes this target).\nHold the Musket and make sure it is in shoot/fire mode, then enable Auto Shoot - it fires automatically at the target (or the nearest enemy) within the set range. Auto reload included."})
 Guide:CreateParagraph({Title = "Auto Chase", Icon = "info", Content = "Detects the nearest player; if they are inside the trigger range it teleports you right behind them (facing their back).\nKeep the distances small - teleport too far and the anti-cheat returns you to your old position."})
 
 --// ==========================================================
@@ -1437,27 +1436,11 @@ end
 --// ---------- HITBOX KNIFE (separate scope) ----------
 --// Perbesar hitbox lawan (local) supaya lemparan Knife lebih mudah kena
 --// + memunculkan box hitbox di lawan. Range sekarang 2 - 35 studs.
---// AUTO THROW KNIFE: lempar Knife otomatis ke box hitbox player terdekat
---// (protokol game: ThrowStart -> waktu terbang -> ThrowHit).
 do
 	local knifeHitboxOn = false
 	local knifeHitboxSize = 5
-	local autoThrowOn = false
-	local ThrowStart = nil
-	local ThrowHit = nil
 	local originalHRP = {}   -- [hrp] = {size, cancollide}
 	local adornments = {}    -- [player] = BoxHandleAdornment
-
-	--// resolve remote lempar (folder Remotes di ReplicatedStorage)
-	task.spawn(function()
-		pcall(function()
-			local rs = ReplicatedStorage
-			local folder = rs:WaitForChild("Remotes", 15)
-			local src = folder or rs
-			ThrowStart = src:WaitForChild("ThrowStart", 15)
-			ThrowHit = src:WaitForChild("ThrowHit", 15)
-		end)
-	end)
 
 	local function removeBox(player)
 		local ad = adornments[player]
@@ -1543,21 +1526,6 @@ do
 		Callback = function(Value) knifeHitboxSize = Value end,
 	})
 
-	MainTab:CreateToggle({
-		Name = "Auto Throw Knife (Hitbox)",
-		Default = false,
-		Flag = "KnifeAutoThrow",
-		Icon = "send",
-		Tooltip = "Auto throws the Knife at the nearest player's hitbox box. Needs a Knife in Backpack/Character (no equip needed). Best used together with Hitbox Knife",
-		Callback = function(Value)
-			autoThrowOn = Value
-			if Value and not (ThrowStart and ThrowHit) then
-				Notify("Auto Throw Knife", "ThrowStart/ThrowHit remote not found - throwing may not work", 6, "triangle-alert")
-			end
-			Notify("Auto Throw Knife", Value and "Auto Throw Knife: ON" or "Auto Throw Knife: OFF", 5, Value and "send" or "x")
-		end,
-	})
-
 	task.spawn(function()
 		while true do
 			task.wait(0.5)
@@ -1575,78 +1543,8 @@ do
 		removeBox(player)
 	end)
 
-	--// AUTO THROW KNIFE: lempar Knife ke box hitbox player terdekat
-	local function jitterDir(dir)
-		local j = dir + Vector3.new((math.random() - 0.5) * 0.04, (math.random() - 0.5) * 0.03, (math.random() - 0.5) * 0.04)
-		if j.Magnitude < 0.05 then return dir end
-		return j.Unit
-	end
-
-	task.spawn(function()
-		while true do
-			task.wait(0.85)
-			if Library._destroyed then return end
-			if not (autoThrowOn and ThrowStart and ThrowHit) then continue end
-
-			local char = LocalPlayer.Character
-			local head = char and char:FindFirstChild("Head")
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			if not (char and head and hum and hum.Health > 0) then continue end
-
-			--// Knife cukup ada di Backpack / Character (tidak perlu equip)
-			local knife = nil
-			for _, child in ipairs(char:GetChildren()) do
-				if child:IsA("Tool") and child.Name == "Knife" then knife = child break end
-			end
-			if not knife then
-				local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-				if backpack then
-					for _, child in ipairs(backpack:GetChildren()) do
-						if child:IsA("Tool") and child.Name == "Knife" then knife = child break end
-					end
-				end
-			end
-			if not knife then continue end
-
-			--// target terdekat (box hitbox / torso)
-			local myPos = head.Position
-			local best, bestDist = nil, math.huge
-			for _, p in ipairs(Players:GetPlayers()) do
-				if p ~= LocalPlayer and p.Character then
-					local ttorso = p.Character:FindFirstChild("Torso") or p.Character:FindFirstChild("UpperTorso") or p.Character:FindFirstChild("HumanoidRootPart")
-					local thum = p.Character:FindFirstChildOfClass("Humanoid")
-					if ttorso and thum and thum.Health > 0 then
-						local d = (myPos - ttorso.Position).Magnitude
-						if d < bestDist then bestDist = d best = ttorso end
-					end
-				end
-			end
-			if best then
-				local dir = best.Position - myPos
-				if dir.Magnitude < 0.05 then dir = Vector3.new(0, 0, -1) end
-				pcall(function()
-					ThrowStart:FireServer(myPos, jitterDir(dir.Unit))
-				end)
-				--// tunggu waktu terbang (speed knife dari attribute ThrowSpeed)
-				local speed = 120
-				pcall(function()
-					local v = knife:GetAttribute("ThrowSpeed")
-					if type(v) == "number" and v > 0 then speed = math.min(v, 500) end
-				end)
-				task.wait(math.clamp(bestDist / speed, 0.05, 2.5))
-				if best.Parent then
-					local hitPos = best.Position + Vector3.new((math.random() - 0.5) * 0.2, (math.random() - 0.5) * 0.2, (math.random() - 0.5) * 0.2)
-					pcall(function()
-						ThrowHit:FireServer(best, hitPos)
-					end)
-				end
-			end
-		end
-	end)
-
 	table.insert(Window._extraCleanups, function()
 		knifeHitboxOn = false
-		autoThrowOn = false
 		restoreAll()
 	end)
 end
@@ -3255,248 +3153,6 @@ do
 	table.insert(Window._extraCleanups, function()
 		clearAllTargetESP()
 		if RemovingConnection then pcall(function() RemovingConnection:Disconnect() end) RemovingConnection = nil end
-	end)
-end
-
---// ---------- MUSKET AUTO SHOOT (separate scope + cleanup) ----------
---// Pilih target + Execute: ESP muncul di player target (prioritas auto shoot).
---// Pegang Musket + pastikan musket sudah dalam mode shoot/tembak, nyalakan
---// Auto Shoot: menembak OTOMATIS ke target (atau musuh terdekat) sesuai
---// jarak yang ditentukan, plus auto reload saat peluru habis (Loaded false).
---// Path musket: workspace.RonetriumV4.Musket (GunEvent + ShootKey)
-do
-	local autoShootOn = false
-	local autoShootRange = 100
-	local selectedAimName = "None"
-	local selectedPlayer = nil
-	local GunEvent = nil
-	local ShootKey = nil
-	local espHighlight = nil
-	local espBillboard = nil
-	local espRespawnConn = nil
-
-	--// resolve path musket di background (tidak membuat load lambat kalau beda game)
-	task.spawn(function()
-		pcall(function()
-			local r4 = Workspace:WaitForChild("RonetriumV4", 60)
-			local musket = r4 and r4:WaitForChild("Musket", 60)
-			if musket then
-				GunEvent = musket:WaitForChild("GunEvent", 60)
-				ShootKey = musket:WaitForChild("ShootKey", 60)
-			end
-		end)
-	end)
-
-	--// ESP target auto shoot
-	local function clearAimESP()
-		if espHighlight then
-			pcall(function() espHighlight:Destroy() end)
-			espHighlight = nil
-		end
-		if espBillboard then
-			pcall(function() espBillboard:Destroy() end)
-			espBillboard = nil
-		end
-		if espRespawnConn then
-			pcall(function() espRespawnConn:Disconnect() end)
-			espRespawnConn = nil
-		end
-	end
-
-	local function attachAimESP(player)
-		clearAimESP()
-		selectedPlayer = player
-		if not player then return end
-		local char = player.Character
-		if not char then return end
-		if char:FindFirstChild("RNET_SilentAim_HL") then char.RNET_SilentAim_HL:Destroy() end
-
-		espHighlight = Instance.new("Highlight")
-		espHighlight.Name = "RNET_SilentAim_HL"
-		espHighlight.FillColor = Color3.fromRGB(255, 40, 40)
-		espHighlight.OutlineColor = Color3.fromRGB(255, 255, 255)
-		espHighlight.FillTransparency = 0.55
-		espHighlight.OutlineTransparency = 0
-		espHighlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		espHighlight.Adornee = char
-		espHighlight.Parent = char
-
-		local head = char:FindFirstChild("Head")
-		if head then
-			espBillboard = Instance.new("BillboardGui")
-			espBillboard.Name = "RNET_SilentAim_GUI"
-			espBillboard.Adornee = head
-			espBillboard.Size = UDim2.new(0, 160, 0, 18)
-			espBillboard.StudsOffset = Vector3.new(0, 3.6, 0)
-			espBillboard.AlwaysOnTop = true
-			espBillboard.ResetOnSpawn = false
-			espBillboard.Parent = head
-			local label = Instance.new("TextLabel")
-			label.Size = UDim2.new(1, 0, 1, 0)
-			label.BackgroundTransparency = 1
-			label.Text = "[Auto Shoot] " .. player.Name
-			label.TextColor3 = Color3.fromRGB(255, 60, 60)
-			label.TextStrokeTransparency = 0
-			label.Font = Enum.Font.GothamBold
-			label.TextSize = 12
-			label.Parent = espBillboard
-		end
-
-		espRespawnConn = player.CharacterAdded:Connect(function(c)
-			if Library._destroyed then return end
-			task.wait(0.6)
-			if selectedPlayer == player then attachAimESP(player) end
-		end)
-	end
-
-	local function getPlayerNames()
-		local names = {}
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if plr ~= LocalPlayer then table.insert(names, plr.Name) end
-		end
-		return names
-	end
-
-	Target:CreateSection("Musket Auto Shoot")
-
-	local AimTargetDropdown = Target:CreateDropdown({
-		Name = "Select Auto Shoot Target",
-		Options = getPlayerNames(),
-		Default = "None",
-		Flag = "MusketSilentAimTarget",
-		Icon = "crosshair",
-		Callback = function(option) selectedAimName = option or "None" end,
-	})
-
-	Target:CreateButton({
-		Name = "Refresh Auto Shoot List",
-		Icon = "refresh-cw",
-		Callback = function()
-			pcall(function() AimTargetDropdown:Refresh(getPlayerNames()) end)
-			Notify("Auto Shoot", "Player list refreshed", 4, "refresh-cw")
-		end,
-	})
-
-	Target:CreateButton({
-		Name = "Execute Auto Shoot Target",
-		Icon = "locate-fixed",
-		Tooltip = "Lock auto shoot + ESP to the selected player (select None to clear)",
-		Callback = function()
-			if not selectedAimName or selectedAimName == "None" or selectedAimName == "" then
-				clearAimESP()
-				selectedPlayer = nil
-				Notify("Auto Shoot", "Target cleared", 4, "x")
-				return
-			end
-			local player = Players:FindFirstChild(selectedAimName)
-			if not player or player == LocalPlayer then
-				Notify("Auto Shoot", "Player not found! Use Refresh Auto Shoot List first.", 5, "triangle-alert")
-				return
-			end
-			attachAimESP(player)
-			Notify("Auto Shoot", "Target locked: " .. player.Name .. " - hold Musket + shoot mode, then enable Auto Shoot", 6, "locate-fixed")
-		end,
-	})
-
-	Target:CreateToggle({
-		Name = "Enable Auto Shoot Musket",
-		Default = false,
-		Flag = "MusketAutoShootToggle",
-		Icon = "target",
-		Tooltip = "Hold the Musket, switch it to shoot/fire mode, then enable - it auto-fires at the locked target (or nearest enemy) within the set range",
-		Callback = function(Value)
-			autoShootOn = Value
-			Notify("Auto Shoot", Value and "Auto Shoot Musket: ON" or "Auto Shoot Musket: OFF", 5, Value and "target" or "x")
-		end,
-	})
-
-	Target:CreateSlider({
-		Name = "Auto Shoot Range",
-		Min = 20,
-		Max = 400,
-		Default = 100,
-		Rounding = 0,
-		Suffix = " studs",
-		Flag = "MusketAutoShootRange",
-		Icon = "ruler",
-		Tooltip = "Auto shoot only fires at players inside this distance",
-		Callback = function(Value) autoShootRange = Value end,
-	})
-
-	--// LOOP AUTO SHOOT: menembak otomatis sesuai jarak + auto reload
-	task.spawn(function()
-		while true do
-			task.wait(0.35)
-			if Library._destroyed then return end
-			if not autoShootOn then continue end
-			if not (GunEvent and ShootKey) then continue end
-
-			local char = LocalPlayer.Character
-			if not char or char:GetAttribute("GunReload") then continue end
-
-			--// musket harus dipegang (equipped)
-			local tool = char:FindFirstChild("Musket")
-			if not tool then continue end
-
-			--// auto reload saat peluru habis
-			local loaded = tool:GetAttribute("Loaded")
-			if loaded == false then
-				pcall(function() GunEvent:FireServer("Reload") end)
-				task.wait(0.6)
-				continue
-			elseif loaded ~= true then
-				continue
-			end
-
-			local head = char:FindFirstChild("Head")
-			local myPos = head and head.Position or char:GetPivot().Position
-
-			--// 1) PRIORITAS: target yang dipilih (Execute) selama masih dalam range
-			local chosenPart = nil
-			if selectedPlayer then
-				local c = selectedPlayer.Character
-				local hum = c and c:FindFirstChildOfClass("Humanoid")
-				local part = c and (c:FindFirstChild("Head") or c:FindFirstChild("Torso") or c:FindFirstChild("UpperTorso") or c:FindFirstChild("HumanoidRootPart"))
-				if hum and hum.Health > 0 and part and (myPos - part.Position).Magnitude <= autoShootRange then
-					chosenPart = part
-				end
-			end
-
-			--// 2) fallback: musuh terdekat dalam range
-			if not chosenPart then
-				local bestDist = autoShootRange
-				for _, p in ipairs(Players:GetPlayers()) do
-					if p ~= LocalPlayer and p.Character then
-						local hum = p.Character:FindFirstChildOfClass("Humanoid")
-						local part = p.Character:FindFirstChild("Head") or p.Character:FindFirstChild("Torso") or p.Character:FindFirstChild("UpperTorso") or p.Character:FindFirstChild("HumanoidRootPart")
-						if hum and hum.Health > 0 and part then
-							local d = (myPos - part.Position).Magnitude
-							if d < bestDist then bestDist = d chosenPart = part end
-						end
-					end
-				end
-			end
-
-			--// tembak: ShootKey token -> GunEvent "Hit" ke posisi target
-			if chosenPart then
-				pcall(function()
-					local key = ShootKey:InvokeServer()
-					local hitPos = chosenPart.Position
-					local normal = hitPos - myPos
-					if normal.Magnitude > 0.001 then normal = normal.Unit else normal = Vector3.new(0, 1, 0) end
-					GunEvent:FireServer("Hit", key, chosenPart, hitPos, normal, {
-						Start = myPos,
-						Offset = CFrame.new(chosenPart.Position):ToObjectSpace(CFrame.new(hitPos)),
-					})
-				end)
-				task.wait(0.9)
-			end
-		end
-	end)
-
-	table.insert(Window._extraCleanups, function()
-		autoShootOn = false
-		clearAimESP()
 	end)
 end
 
