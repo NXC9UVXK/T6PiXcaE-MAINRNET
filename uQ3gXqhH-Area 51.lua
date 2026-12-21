@@ -1,15 +1,34 @@
---[[ Ro-netrium Hub - Survive Area 51 V4.0 ]]
+--[[ Ro-netrium Hub - Survive Area 51 V4.1 ]]
 --[[ Powered by Ro-Netrium Library V5.9.1 ]]
---[[ V4.0 CHANGES:
-     1. Supply Detector: notification "In 10 seconds the Supply Drop will
-        come, get ready" when the spawn countdown reaches the last 10s
-        (once per spawn cycle, re-armed on every new spawn).
-     2. Event Monitor "Next In": FIXED 120s countdown (event every 120s).
-        While an event is live - or when the countdown hits 0 - the row
-        shows "Event Starting (Portal)" / "Event Starting (Random)".
-     3. Event Monitor Status row -> "Portal Active": counts up while the
-        portal map is in the workspace, becomes '-' the moment the map is
-        removed, restarts at 0 when the next portal appears. ]]
+--[[ V4.1 CHANGES:
+     1. Event Monitor "Next In" FIX: when the live event's map disappeared
+        the row jumped straight to "Event Starting (Random/Portal)"
+        instead of counting down. ROOT CAUSE: a leftover workspace marker
+        (e.g. a permanent "Cultist" object or a lingering RandomEvent
+        child) instantly became the "active event" the moment the real
+        map was removed, so the 120s countdown never ran. Such leftovers
+        are now detected (they outlive a whole real event / stay present
+        too long) and blacklisted -> the countdown ALWAYS restarts at
+        120s the moment the map disappears, and "Event Starting (...)"
+        only appears while an event is really live or once the countdown
+        reaches 0 (a new event comes every 120s after the map disappears).
+        The countdown anchor is also sharpened by an instant ChildRemoved
+        hook (no 1s poll delay).
+     2. NEW toggle "Auto Delete/Destroy Supply Anti-Cheat (Monitoring)" +
+        "Supply AC Distance (studs)" slider (default 25,000), right below
+        the Supply Detector panel. Constantly measures the distance from
+        your character to EVERY supply (SupplyCrate / SupplyBall /
+        SupplyBox - the supply paths proven by "Destroy AC Decoys
+        (Once)"): anti-cheat decoys ALWAYS spawn above the distance, real
+        supplies are ALWAYS closer, so ONLY decoys are destroyed and REAL
+        supplies are NEVER deleted. Every destroy pops "Supply Anti-Cheat
+        Has Detected!, Avoid/Destroy Supply". ON by default.
+     3. Supply collect buttons (Get Supply Box / Ball / Collect All) and
+        Auto Collect Supply now SKIP any supply beyond the AC distance -
+        a second safety layer, so a supply teleport can never send you
+        into an anti-cheat decoy trap (ban-safe supply collecting).
+     Kept from V4.0: 10s supply-drop warning, "Portal Active" live
+     counter, fixed 120s event interval, Ground.Entrance deletion. ]]
 
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
@@ -597,8 +616,18 @@ local UserInputService = game:GetService("UserInputService")
 --// [V4.0] nextAnchor = os.clock() moment the last active map was removed
 --// from the workspace (the fixed 120s "Next In" countdown starts there;
 --// initialized to script load until the first event close is detected).
+--// [V4.1] marker lifecycle tracking replaces the old plain epSeen table:
+--//   epSince[key] = os.clock() when the marker APPEARED (absent ->
+--//                  present edge; markers already present at load are
+--//                  seeded with the load time)
+--//   epGhost[key] = blacklisted PERMANENT leftover marker (a leftover
+--//                  that outlives a whole real event, or stays present
+--//                  longer than EP_MAX_MARKER_LIFE) - ignored as a live
+--//                  event until it really disappears and appears again
 local epState = { seqPos = nil, activeIdx = nil, activeKey = nil, activeName = nil, activeSince = nil, nextAnchor = os.clock() }
-local epSeen = {}
+local epSince = {}
+local epGhost = {}
+local EP_MAX_MARKER_LIFE = 300 --// no real marker survives this (events repeat every 120s)
 
 local function epMarkerPresent(slot)
     for _, m in ipairs(slot.markers) do
@@ -637,42 +666,104 @@ local function epFmtSec(sec)
     return math.max(0, math.floor(sec)) .. "s"
 end
 
+--// [V4.1] EVENT SCAN ENGINE - rewritten so the fixed 120s "Next In"
+--// countdown ALWAYS restarts when the live event's map really
+--// disappears from the workspace.
+--// ROOT CAUSE of the old bug: a leftover marker (e.g. a permanent
+--// "Cultist" object or a lingering RandomEvent child) instantly became
+--// the "active event" the moment the real map was removed, so the row
+--// jumped straight to "Event Starting (Random/Portal)" and the 120s
+--// countdown never ran. Two ghost rules below fix that.
 local function epScan()
     local now = os.clock()
-    local present = {}
+    -- 1) per-marker presence + lifecycle stamps
     for _, slot in ipairs(EVENT_CYCLE) do
         local key = slot.markers[1][2]
-        if present[key] == nil then present[key] = epMarkerPresent(slot) end
-        if present[key] then
-            if epSeen[key] == nil then epSeen[key] = now end
+        if epMarkerPresent(slot) then
+            if epSince[key] == nil then
+                epSince[key] = now
+                epGhost[key] = nil -- a real fresh appearance clears any blacklist
+            end
         else
-            epSeen[key] = nil
+            epSince[key] = nil
+            epGhost[key] = nil
         end
     end
-    -- active marker = the most recently seen one (random events win ties)
+    -- 2) GHOST RULE (timeout): a marker present CONTINUOUSLY for longer
+    --    than EP_MAX_MARKER_LIFE is a permanent leftover -> blacklist it
+    for key, since in pairs(epSince) do
+        if now - since > EP_MAX_MARKER_LIFE then
+            epGhost[key] = true
+            --// if the blacklisted leftover was being shown as the live
+            --// event, treat it as a close so the countdown restarts NOW
+            if epState.activeKey == key then
+                epState.nextAnchor = now
+            end
+        end
+    end
+    -- 3) close detection: did the previously-active marker disappear?
+    local closedKey = nil
+    if epState.activeKey and epSince[epState.activeKey] == nil then
+        closedKey = epState.activeKey
+    end
+    if closedKey then
+        -- 4) GHOST RULE (outlived): every OTHER marker that was already
+        --    present BEFORE the closed event started and is STILL present
+        --    survived that event's whole lifecycle -> permanent leftover,
+        --    NOT a live event -> blacklist it so the monitor falls back to
+        --    "no event live" and the 120s countdown can run.
+        local closedSince = epState.activeSince or now
+        for key, since in pairs(epSince) do
+            if key ~= closedKey and since <= closedSince then
+                epGhost[key] = true
+            end
+        end
+    end
+    -- 5) active marker = the most recently appeared NON-ghost one
+    --    (random events win ties)
     local activeKey, bestSeen = nil, -1
     for _, slot in ipairs(EVENT_CYCLE) do
         local key = slot.markers[1][2]
-        if epSeen[key] then
-            local seen = epSeen[key] + (slot.kind == "RandomEvent" and 0.001 or 0)
+        if epSince[key] and not epGhost[key] then
+            local seen = epSince[key] + (slot.kind == "RandomEvent" and 0.001 or 0)
             if seen > bestSeen then activeKey, bestSeen = key, seen end
         end
     end
+    -- 6) transition handling
     if epState.activeKey ~= activeKey then
-        if epState.activeKey then
+        if closedKey then
             -- remember where we are in the cycle (used for the next-map prediction)
             epState.seqPos = epState.activeIdx
-            --// [V4.0] the previous event just CLOSED (its map was removed from
-            --// the workspace): restart the fixed 120s "Next In" countdown NOW
+            --// [V4.0/V4.1] the previous event just CLOSED (its map was
+            --// removed from the workspace): restart the fixed 120s
+            --// "Next In" countdown NOW
             epState.nextAnchor = now
         end
         epState.activeKey = activeKey
         epState.activeIdx = activeKey and epResolveIdx(activeKey) or nil
         epState.activeName = epState.activeIdx and EVENT_CYCLE[epState.activeIdx].name or nil
-        epState.activeSince = activeKey and epSeen[activeKey] or nil
+        epState.activeSince = activeKey and epSince[activeKey] or nil
         if epState.activeIdx then epState.seqPos = epState.activeIdx end
     end
 end
+
+--// [V4.1] INSTANT close detection: the frame a live event's portal map is
+--// removed from the Workspace the 120s "Next In" countdown restarts (no
+--// 1s poll delay). Only marker names of the ACTIVE event that are DIRECT
+--// workspace children can trigger it, so unrelated removals never shift
+--// the countdown. RandomEvent markers live inside their folder and are
+--// caught by the 1s epScan pass above.
+local epChildRemovedConn = Workspace.ChildRemoved:Connect(function(child)
+    if Library._destroyed or not child then return end
+    if not (epState.activeIdx and epState.activeKey) then return end
+    local slot = EVENT_CYCLE[epState.activeIdx]
+    for _, m in ipairs(slot.markers) do
+        if not m[1] and m[2] == child.Name then
+            epState.nextAnchor = os.clock()
+            break
+        end
+    end
+end)
 
 -- [V3.8 FIX] prediction never dies: it keeps running from the LAST known
 -- cycle position even after the event closes, and falls back to the first
@@ -709,6 +800,9 @@ local eventPara = MainTab:CreateParagraph({
 --//     event is live - or when the countdown hits 0 - the row shows
 --//     "Event Starting (Portal)" / "Event Starting (Random)", the kind
 --//     follows the event that is really on the map.
+--//     [V4.1] FIX: the countdown ALWAYS restarts at 120s the moment the
+--//     live map is removed - leftover/ghost markers that used to freeze
+--//     the row on "Event Starting (...)" are blacklisted (see epScan).
 local function epUpdate()
     epScan()
     local now = os.clock()
@@ -736,7 +830,9 @@ local function epUpdate()
     end
     lines[#lines + 1] = "Next map: " .. table.concat(names, " / ")
     lines[#lines + 1] = "Next gun: " .. table.concat(guns, " / ") .. "  (" .. table.concat(kinds, " / ") .. ")"
-    --// [V4.0] "Next In" row: fixed 120s countdown / "Event Starting" text
+    --// [V4.0/V4.1] "Next In" row: fixed 120s countdown after the map is
+    --// removed; "Event Starting (...)" only shows while an event is
+    --// really live or once the countdown reaches 0
     if epState.activeIdx then
         -- an event is live RIGHT NOW -> announce it (kind follows the live event)
         local liveKind = EVENT_CYCLE[epState.activeIdx].kind == "Portal" and "Portal" or "Random"
@@ -759,7 +855,7 @@ end
 
 local eventPanelToggle = MainTab:CreateToggle({
     Name = "Show Event Monitor (Panel)", Icon = "timer", Flag = "EventPanel", Default = true,
-    Tooltip = "BUILT-IN panel (live paragraph): Map / Gun / Type appear ONLY while a portal or event really exists in the workspace. [V4.0] Portal Active: counts up while the portal map is in the workspace, becomes '-' the moment it is removed. [V4.0] Next In: FIXED 120s countdown (event every 120s) that restarts when the active map is removed; while an event is live - or when the countdown hits 0 - the row shows 'Event Starting (Portal)' / 'Event Starting (Random)' depending on the event. Prediction: the next map (with its gun) stays visible after the event closes, 2 maps are shown when a RandomEvent can be skipped. Updates every 1s.",
+    Tooltip = "BUILT-IN panel (live paragraph): Map / Gun / Type appear ONLY while a portal or event really exists in the workspace. Portal Active: counts up while the portal map is in the workspace, becomes '-' the moment it is removed. [V4.1] Next In: FIXED 120s countdown (a new event comes 120s after the map disappears) that ALWAYS restarts at 120s the moment the live map is removed - leftover/ghost markers can no longer freeze the row on 'Event Starting'; 'Event Starting (Portal/Random)' only shows while an event is really live OR once the countdown reaches 0. Prediction: the next map (with its gun) stays visible after the event closes, 2 maps are shown when a RandomEvent can be skipped. Updates every 1s.",
     Callback = function(v)
         if v then
             StartLoop("EventPanelTick", 1, epUpdate)
@@ -955,6 +1051,110 @@ if Library.Flags == nil or Library.Flags.SupplyPanel == nil or Library.Flags.Sup
     StartLoop("SupplyPanelTick", 0.5, spUpdate)
     pcall(spUpdate)
 end
+
+--// ==========================================================
+--// [V4.1] AUTO DELETE/DESTROY SUPPLY ANTI-CHEAT (MONITORING)
+--// Placed right below the Supply Detector panel.
+--//
+--// WHY DISTANCE: anti-cheat decoy supplies masquerade as REAL supplies -
+--// same names (SupplyCrate / SupplyBall / SupplyBox), no visible
+--// difference in the workspace - so they cannot be told apart by name or
+--// looks. The ONE reliable tell: decoys ALWAYS spawn FARTHER than the AC
+--// distance (25,000 studs by default) from the player, while REAL
+--// supplies (with tools inside) ALWAYS spawn close to the map.
+--//
+--// MECHANISM (4 checks per second):
+--//   1. measure the distance from your character to EVERY supply in the
+--//      workspace (direct Workspace children - the same supply paths
+--//      proven by the "Destroy AC Decoys (Once)" button - plus supplies
+--//      sitting inside workspace.Ground)
+--//   2. any supply beyond the AC distance = ANTI-CHEAT DECOY -> destroyed
+--//      instantly (client-side Destroy - the exact method that already
+--//      successfully destroys decoy supplies)
+--//   3. real supplies are ALWAYS inside the distance -> NEVER deleted
+--//   4. every destroy pops the notification "Supply Anti-Cheat Has
+--//      Detected!, Avoid/Destroy Supply"
+--// With the decoy destroyed BEFORE you press Get Supply Box / before Auto
+--// Collect Supply runs, the supply teleport can no longer send you into
+--// the anti-cheat trap -> get supply box is 100% ban-safe.
+--// ==========================================================
+
+--// decoy names = identical to the real supply names (that is the point)
+local SUPPLY_AC_NAMES = { SupplyCrate = true, SupplyBall = true, SupplyBox = true }
+
+--// AC distance in studs (slider below): decoys ALWAYS spawn above it,
+--// real supplies are ALWAYS closer
+local supplyACDistance = 25000
+
+--// notification throttle: max 1 detection popup per second
+local spACLastNotify = 0
+
+--// every supply-like object that can hide an anti-cheat decoy
+local function collectSupplyACTargets()
+    local list = {}
+    local function addObj(obj)
+        if obj and SUPPLY_AC_NAMES[obj.Name] and not table.find(list, obj) then
+            list[#list + 1] = obj
+        end
+    end
+    -- direct children of Workspace (the paths proven by "Destroy AC Decoys")
+    for _, obj in ipairs(Workspace:GetChildren()) do addObj(obj) end
+    -- direct children of workspace.Ground (supplies can sit there too)
+    local ground = Workspace:FindFirstChild("Ground")
+    if ground then
+        for _, obj in ipairs(ground:GetChildren()) do addObj(obj) end
+    end
+    return list
+end
+
+--// [V4.1] shared safety check: TRUE = this supply is an ANTI-CHEAT DECOY
+--// (farther from your character than the AC distance). Used by the
+--// monitoring pass below AND by the supply collect buttons / Auto Collect
+--// Supply in the Misc tab, so you can never be teleported into a decoy.
+local function isAntiCheatSupply(obj)
+    local hrp = getHRP()
+    if not hrp or not obj then return false end
+    local pos = getSupplyPosition(obj)
+    if not pos then return false end
+    return (hrp.Position - pos).Magnitude > supplyACDistance
+end
+
+--// one monitoring pass: destroy every decoy beyond the AC distance
+local function supplyACPass()
+    local hrp = getHRP()
+    if not hrp then return end -- no character -> cannot measure distances
+    local destroyed = 0
+    for _, obj in ipairs(collectSupplyACTargets()) do
+        if isAntiCheatSupply(obj) then
+            -- ANTI-CHEAT DECOY -> destroy it (real supplies never match)
+            if pcall(function() obj:Destroy() end) then
+                destroyed += 1
+            end
+        end
+    end
+    if destroyed > 0 then
+        local nowT = os.clock()
+        if nowT - spACLastNotify >= 1 then
+            spACLastNotify = nowT
+            pcall(function()
+                Library:Notify("Supply Anti-Cheat Has Detected!, Avoid/Destroy Supply"
+                    .. (destroyed > 1 and (" (" .. destroyed .. "x destroyed)") or ""),
+                    5, "Ro-netrium", "shield-alert")
+            end)
+        end
+    end
+end
+
+local supplyACToggle = LoopToggle(MainTab, "Auto Delete/Destroy Supply Anti-Cheat (Monitoring)", "shield-alert", "SupplyACDelete",
+    "[V4.1] DISTANCE METHOD (monitoring): 4x per second the distance from your character to EVERY supply in the workspace (SupplyCrate / SupplyBall / SupplyBox) is measured. Anti-cheat decoy supplies ALWAYS spawn ABOVE the AC distance (default 25,000 studs - real supplies with tools inside are ALWAYS closer), so ONLY supplies beyond the distance are destroyed and REAL supplies are NEVER deleted. Every destroy pops the notification 'Supply Anti-Cheat Has Detected!, Avoid/Destroy Supply'. With decoys gone before you press Get Supply Box / before Auto Collect Supply runs, the supply teleport is 100% ban-safe. ON by default.",
+    0.25, supplyACPass)
+
+MainTab:CreateSlider({
+    Name = "Supply AC Distance (studs)", Icon = "ruler", Flag = "SupplyACDistance",
+    Min = 10000, Max = 50000, Default = 25000, Step = 500,
+    Tooltip = "[V4.1] Anti-cheat decoy supplies ALWAYS spawn above this distance from you; real supplies are always closer. Supplies beyond it are destroyed by the monitoring toggle above and skipped by the supply collect buttons / Auto Collect Supply. Default: 25,000 studs.",
+    Callback = function(v) supplyACDistance = v end,
+})
 
 --// TAB: MISC
 --// ==========================================================
@@ -1578,7 +1778,17 @@ local function collectSupply(names, collectAll, label)
                 end
             end
         end
-        if #list == 0 then notify("No " .. label .. " on the map", "x-circle") return end
+        --// [V4.1] ANTI-CHEAT GUARD: never teleport to a decoy supply -
+        --// decoys are ALWAYS beyond the AC distance, real supplies are
+        --// ALWAYS closer (second safety layer on top of the monitoring
+        --// toggle, so Get Supply Box stays ban-safe even with the
+        --// monitoring toggle OFF)
+        local safe = {}
+        for _, obj in ipairs(list) do
+            if not isAntiCheatSupply(obj) then table.insert(safe, obj) end
+        end
+        list = safe
+        if #list == 0 then notify("No real " .. label .. " on the map (AC decoys skipped)", "x-circle") return end
 
         local targets = collectAll and list or { list[math.random(1, #list)] }
         for _, obj in ipairs(targets) do
@@ -1603,12 +1813,12 @@ end
 
 MiscTab:CreateButton({
     Name = "Get Supply Box", Icon = "package",
-    Tooltip = "Collect 1 random real supply box (AC decoys already removed on load)",
+    Tooltip = "[V4.1] Collect 1 random real supply box. Anti-cheat decoy supplies (beyond the AC distance) are always SKIPPED - ban-safe.",
     Callback = function() collectSupply({ "SupplyCrate" }, false, "Supply Box") end,
 })
 MiscTab:CreateButton({
     Name = "Get Supply Ball", Icon = "box",
-    Tooltip = "Collect 1 random real supply ball",
+    Tooltip = "[V4.1] Collect 1 random real supply ball. Anti-cheat decoy supplies (beyond the AC distance) are always SKIPPED - ban-safe.",
     Callback = function() collectSupply({ "SupplyBall" }, false, "Supply Ball") end,
 })
 MiscTab:CreateButton({
@@ -1643,7 +1853,10 @@ local function processAutoSupply()
     task.spawn(function()
         while #autoSupplyQueue > 0 and Library.Flags.AutoCollectSupply and not Library._destroyed do
             local obj = table.remove(autoSupplyQueue, 1)
-            if obj and obj.Parent then
+            --// [V4.1] final anti-cheat check right before the teleport:
+            --// skip decoys (beyond the AC distance) and supplies already
+            --// destroyed by the monitoring toggle
+            if obj and obj.Parent and not isAntiCheatSupply(obj) then
                 local hrp = getHRP()
                 if hrp then
                     local startPos = hrp.CFrame
@@ -1673,7 +1886,9 @@ local function queueAutoSupply(obj)
     if not isSupplyName(obj.Name) then return end
     task.spawn(function()
         task.wait(0.5)
-        if obj.Parent and Library.Flags.AutoCollectSupply then
+        --// [V4.1] checked AFTER the wait (the position is fully replicated
+        --// by then): never auto-collect an anti-cheat decoy supply
+        if obj.Parent and Library.Flags.AutoCollectSupply and not isAntiCheatSupply(obj) then
             table.insert(autoSupplyQueue, obj)
             processAutoSupply()
         end
@@ -1682,11 +1897,12 @@ end
 
 MiscTab:CreateToggle({
     Name = "Auto Collect Supply (On Spawn)", Icon = "package", Flag = "AutoCollectSupply", Default = false,
-    Tooltip = "Automatically collects SupplyCrate / SupplyBall / SupplyBox the moment they spawn. Note: teleports you to each supply.",
+    Tooltip = "Automatically collects SupplyCrate / SupplyBall / SupplyBox the moment they spawn. Note: teleports you to each supply. [V4.1] ANTI-CHEAT SAFE: supplies beyond the AC distance (anti-cheat decoys) are always SKIPPED, and decoys are destroyed first if the monitoring toggle (Main tab) is on - ban-safe.",
     Callback = function(v)
         if v then
             for _, obj in ipairs(Workspace:GetChildren()) do
-                if isSupplyName(obj.Name) then
+                --// [V4.1] skip anti-cheat decoys (beyond the AC distance)
+                if isSupplyName(obj.Name) and not isAntiCheatSupply(obj) then
                     table.insert(autoSupplyQueue, obj)
                 end
             end
@@ -2299,6 +2515,8 @@ pcall(function()
 end)
 
 acMaxToggle:Set(true)
+--// [V4.1] supply anti-cheat monitoring ON by default (ban-safe supplies)
+supplyACToggle:Set(true)
 
 if Window._extraCleanups then
     table.insert(Window._extraCleanups, function()
@@ -2328,6 +2546,9 @@ if Window._extraCleanups then
         disconnectSafeRespawn()
         StopLoop("EventPanelTick")
         StopLoop("SupplyPanelTick")
+        --// [V4.1] supply anti-cheat monitor + instant event-close hook
+        StopLoop("SupplyACDelete")
+        if epChildRemovedConn then pcall(function() epChildRemovedConn:Disconnect() end) epChildRemovedConn = nil end
         if noclipConn then pcall(function() noclipConn:Disconnect() end) noclipConn = nil end
         if infJumpConn then pcall(function() infJumpConn:Disconnect() end) infJumpConn = nil end
         if flyConn then pcall(function() flyConn:Disconnect() end) flyConn = nil end
