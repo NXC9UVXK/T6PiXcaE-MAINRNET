@@ -2938,7 +2938,7 @@ Main:CreateSlider({Name = "Kill Knife Delay", Icon = "timer", Min = 0.05, Max = 
     Format = function(v) return string.format("%.2fs", v) end,
     Tooltip = "Re-arm gap before the combo switches back to the gun (knife flight time is added automatically). Lower = faster rounds.",
     Callback = function(v) S.KillKnifeDelay = v end})
-Main:CreateSlider({Name = "Throw Knife Amount", Icon = "sword", Min = 2, Max = 5, Default = 2, Step = 1, Flag = "MVSD_KillKnifeAmount",
+Main:CreateSlider({Name = "Throw Knife Amount", Icon = "sword", Min = 1, Max = 5, Default = 2, Step = 1, Flag = "MVSD_KillKnifeAmount",
     Format = function(v) return tostring(v) .. "x throw" end,
     Tooltip = "Knife throws per combo round (2-5). ONE throw per OTHER enemy, round-robin. Example 4v4 with 2: gun kill -> knife -> knife -> gun kill.",
     Callback = function(v) S.KillComboKnifeAmount = v end})
