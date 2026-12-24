@@ -10,7 +10,7 @@ local LocalPlayer = Players.LocalPlayer
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/LEKz4VKd-BASERNET/refs/heads/main/jyoVHJa8-Library.luau"))()
 
 if type(Library) ~= "table" then
-    error("[ZethHub] Library failed to load.", 0)
+    error("[RNET] Library failed to load.", 0)
 end
 
 -- =========================================================
@@ -96,8 +96,8 @@ Library.ToggleKey = Enum.KeyCode.K
 local Window = Library:CreateWindow({
     Title = "Ro-Netrium", Subtitle = "Created By Zaycapcay & Exterminate0",
     Tags = {
-        { Text = "STEAL AN EGG", Icon = "egg", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.new(0,0,0) },
-        { Text = "RNET-LATEST", Icon = "newspaper",    Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(1,1,1) },
+        { Text = "Steal An Egg", Icon = "egg", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.new(0,0,0) },
+        { Text = "RNET-A25 (Max)", Icon = "newspaper",    Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(1,1,1) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
     ConfirmTitle = "Ro-Netrium", ConfirmSubtitle = "Close Ro-Netrium? Unsaved changes will be lost",
