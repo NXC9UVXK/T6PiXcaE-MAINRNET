@@ -64,8 +64,7 @@ local Window = Library:CreateWindow({
     Subtitle = "By Zaycapcay & Zeutron Team | " .. execName,
     Tags = {
         { Text = "Area 51", Icon = "gamepad-2", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.new(0, 0, 0) },
-        { Text = "RNET-A24", Icon = "sparkles", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
-        { Text = "NEW PATCH", Icon = "sparkles", Color = Color3.fromRGB(7, 255, 0), TextColor = Color3.new(0, 0, 0) },
+        { Text = "RNET-A25 (Max)", Icon = "newspaper", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
     ConfirmTitle = "Ro-Netrium", ConfirmSubtitle = "Close Ro-Netrium? Unsaved changes will be lost",
