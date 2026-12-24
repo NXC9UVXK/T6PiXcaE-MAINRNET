@@ -132,7 +132,7 @@ end
 Library.ToggleKey = Enum.KeyCode.K
 
 local Window = Library:CreateWindow({
-    Title = "Ro-Netrium", Subtitle = "Created By Zaycapcay & Exterminate0",
+    Title = "Ro-Netrium", Subtitle = "© By Zaycapcay & Exterminate0",
     Tags = {
         { Text = "UNIVERSAL",       Icon = "globe", Color = Color3.fromRGB(255,204,0), TextColor = Color3.new(0,0,0) },
         { Text = "PORTAL OF SCRIPT", Icon = "layers",    Color = Color3.fromRGB(255,70,90), TextColor = Color3.new(1,1,1) },
