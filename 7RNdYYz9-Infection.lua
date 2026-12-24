@@ -35,11 +35,11 @@ local execName = (type(identifyexecutor) == "function" and identifyexecutor()) o
 Library.ToggleKey = Enum.KeyCode.LeftControl
 
 local Window = Library:CreateWindow({
-    Title = "Ro-netrium Hub",
-    Subtitle = "Infection Game • " .. execName,
+    Title = "Ro-Netrium",
+    Subtitle = "© By Ro-Netrium & Zeutron Team",
     Tags = {
-        { Text = "Smile", Icon = "gamepad-2", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.new(0, 0, 0) },
-        { Text = "V4", Icon = "sparkles", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
+        { Text = "Infection Smile", Icon = "gamepad-2", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.new(0, 0, 0) },
+        { Text = "RNET-A25 (Max)", Icon = "sparkles", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
     },
 })
 if not Window then return end
