@@ -38,7 +38,7 @@ local Window = Library:CreateWindow({
     Title = "Ro-Netrium",
     Subtitle = "© By Ro-Netrium & Zeutron Team",
     Tags = {
-        { Text = "Infection Smile", Icon = "germ", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.new(0, 0, 0) },
+        { Text = "INFECTION SMILE", Icon = "germ", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.new(0, 0, 0) },
         { Text = "RNET-A25 (Max)", Icon = "newspaper", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
     },
 })
