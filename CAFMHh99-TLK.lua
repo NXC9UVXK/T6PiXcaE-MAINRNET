@@ -27,7 +27,7 @@ local Window = (Library.SafeCreateWindow or Library.CreateWindow)(Library, {
 	Subtitle = "Powered by Zaycapcay & Zeutron",
 	Tags = {
 		{Text = "RNET-A25 (Max)", Icon = "flame", Color = Color3.fromRGB(255, 0, 0), TextColor = Color3.fromRGB(0, 0, 0)},
-		{Text = "TLK PRISON", Icon = "shield", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.fromRGB(0, 0, 0)},
+		{Text = "TLK PRISON", Icon = "newspaper", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.fromRGB(0, 0, 0)},
 	},
 	InfoTab = true,
 	InfoTabName = "Dashboard",
