@@ -1,12 +1,6 @@
 --[[
     ============================================================
     Powered by: Zaycapcay & Exterminate0
-    V23: Kill All Combo V3 - ROUND-BASED multi-target (2v2/3v3/4v4):
-    gun kill -> Throw Knife Amount (2-5 slider) real throws, ONE throw per
-    OTHER enemy -> gun kills the NEXT enemy -> repeat until ALL enemies
-    are dead. Enemies who die or leave/out are skipped instantly (auto
-    target switch). Fast round pacing so enemies never get far.
-    Click Equip Gun/Knife removed.
     ============================================================
 ]]
 
@@ -86,12 +80,13 @@ local S = {
     AutoUnanchor = false,
 
     KillComboEnabled = false,
-    KillGunDelay = 0.01, KillKnifeDelay = 0.05,   -- combo: gun pace floor / knife re-arm gap (0.05 = fast rounds)
+    KillGunDelay = 0.01, KillKnifeDelay = 0.02,   -- combo: gun pace floor / knife re-arm gap (V24: faster rounds)
     KillComboKnifeAmount = 2,                     -- knife throws per combo round (slider 2-5)
+    GunTargetEnabled = false, GunTargetName = "None", -- Kill All Gun Target: ONLY the dropdown player is shot
 
     -- SMART RATE: packet rhythm follows the weapon's real cooldown
     KillGunJitter = 0.35,          -- micro-jitter on every packet (anti-duplicate)
-    KillGunMargin = 0.03,          -- extra wait on top of the gun's real Cooldown
+    KillGunMargin = 0.02,          -- extra wait on top of the gun's real Cooldown (V24: faster)
 
     KillIncludeLobby = true,
     KillAnyTeam = false,
@@ -664,24 +659,70 @@ local function setInternalFire(v)
     pcall(function() rawset(AimEnv, "RN_InternalFire", v) end)
 end
 
--- Nearest kill-all target. NO wall check, NO distance limit:
--- the nearest valid enemy anywhere on the map is always targeted.
-local function nearestKillTarget()
-    local char = LocalPlayer.Character
-    local myRoot = char and char:FindFirstChild("HumanoidRootPart")
-    if not myRoot then return false end
-    local bestPart, bestPos, bestDist
-    for _, plr in ipairs(Players:GetPlayers()) do
-        local ok, rt, hum = killValidTarget(plr)
-        if ok and hum and hum.Health > 0 then
-            local d = (rt.Position - myRoot.Position).Magnitude
-            if not bestDist or d < bestDist then
-                bestPart, bestPos, bestDist = rt, rt.Position, d
+-- // [5b-0] KILL ALL GUN TARGET (dropdown player, auto-shoot method)
+-- Fires ONLY at the player picked in the dropdown - nobody else is ever
+-- shot. NO WALL CHECK (shoots through walls) and NO AUTO EQUIP: hold your
+-- gun yourself, the moment it is held it fires instantly (no preparation
+-- phase). Pauses while Crash All owns the gun. FIX V25: TAKES PRIORITY
+-- over the Kill All Combo - while a target is selected the combo idles
+-- (previously, having the combo ON made Gun Target stay completely silent).
+local gunTargetNext = 0
+task.spawn(function()
+    while true do
+        task.wait(0.02)
+        if Library._destroyed then return end
+        if S.GunTargetEnabled and not S.CrashAllEnabled then
+            local now = tick()
+            if now >= gunTargetNext then
+                local tool = heldGun() -- NO auto equip: the gun must be held manually
+                if not tool then
+                    gunTargetNext = now + 0.1 -- waiting for the user to hold a gun
+                else
+                    -- resolve the dropdown pick (name -> Player)
+                    local plr = (S.GunTargetName and S.GunTargetName ~= "None")
+                        and Players:FindFirstChild(S.GunTargetName) or nil
+                    -- FIX V25: the pick is EXPLICIT - team / distance / lobby
+                    -- filters never block it (teammates can be picked too);
+                    -- only a dead or missing character stops the shooting
+                    local char = plr and plr.Character
+                    local hum = char and char:FindFirstChildOfClass("Humanoid")
+                    local rt = char and char:FindFirstChild("HumanoidRootPart")
+                    if rt and rt.Parent and hum and hum.Health > 0 then
+                        -- FIX V25: Smart Rate gate - never fire inside the
+                        -- gun's real cooldown window (early packets drop)
+                        local cd = getGunCooldown(tool) + (S.KillGunMargin or 0.02)
+                        if os.clock() - gunLastShot < cd then
+                            gunTargetNext = tick() + 0.05
+                        else
+                            -- NO WALL CHECK: straight at the selected player only
+                            setInternalFire(true)
+                            local sent = killGunShootAt(rt, rt.Position)
+                            setInternalFire(false)
+                            if sent then
+                                gunTargetNext = tick() + math.max(S.AutoShootCooldown or 0.1, cd)
+                            else
+                                gunTargetNext = tick() + 0.1
+                            end
+                        end
+                    else
+                        -- not selected / dead / left / invalid: shoot NOBODY else
+                        gunTargetNext = now + 0.15
+                    end
+                end
             end
         end
     end
-    if bestPart and bestPos then return true, bestPart, bestPos end
-    return false
+end)
+
+-- (forward declared: filled in below)
+local killTargetList
+
+-- First kill-all target: the nearest enemy. NO wall check, NO distance
+-- limit: any enemy anywhere on the map can be targeted.
+local function nearestKillTarget()
+    local list = killTargetList()
+    if not list or #list == 0 then return false end
+    return true, list[1].part, list[1].part.Position
 end
 
 -- ONE paced gun shot at the nearest enemy (combo "Gun Once" pass / Once button)
@@ -722,7 +763,7 @@ local function knifeThrowSequence(tool, part, pos)
     -- 2) wait the REAL flight time (distance / ThrowSpeed) - an early
     --    ThrowHit is rejected. No distance cap: works at any range.
     local flight = math.clamp((pos - oPos).Magnitude / getKnifeSpeed(tool), 0.05, 20)
-    task.wait(flight + 0.03)
+    task.wait(flight + 0.015)
     -- 3) register the hit on the target's CURRENT position (jittered)
     if part.Parent then
         pcall(function() ThrowHit:FireServer(part, jitterVec(part.Position)) end)
@@ -753,8 +794,9 @@ end
 local comboKnifeBusy = false
 local reachBusy, reachLast = false, 0
 
--- ALL valid kill targets, nearest first (dead / left players never included)
-local function killTargetList()
+-- ALL valid kill targets (dead / left players never included),
+-- nearest first. NO wall check, NO distance cap.
+killTargetList = function()
     local char = LocalPlayer.Character
     local myRoot = char and char:FindFirstChild("HumanoidRootPart")
     local out = {}
@@ -762,7 +804,7 @@ local function killTargetList()
     for _, plr in ipairs(Players:GetPlayers()) do
         local ok, rt, hum = killValidTarget(plr)
         if ok and hum and hum.Health > 0 then
-            out[#out + 1] = { part = rt, dist = (rt.Position - myRoot.Position).Magnitude }
+            out[#out + 1] = { part = rt, dist = (rt.Position - myRoot.Position).Magnitude, plr = plr }
         end
     end
     table.sort(out, function(a, b) return a.dist < b.dist end)
@@ -782,7 +824,7 @@ end
 local function comboGunKill(tool, entry)
     if not ShootGun or not tool then return nil end
     local pace = math.max(S.KillGunDelay or 0.01,
-        getGunCooldown(tool) + (S.KillGunMargin or 0.03) + math.random() * 0.03)
+        getGunCooldown(tool) + (S.KillGunMargin or 0.02) + math.random() * 0.015)
     -- Smart Rate: never fire inside the gun's cooldown window
     while os.clock() - gunLastShot < pace do
         if Library._destroyed or not S.KillComboEnabled or S.CrashAllEnabled then return nil end
@@ -833,7 +875,10 @@ end
 task.spawn(function()
     while true do
         if Library._destroyed then return end
-        if S.KillComboEnabled and not S.CrashAllEnabled and not reachBusy then
+        -- FIX V25: Gun Target (specific player) WINS - the combo idles
+        -- while a dropdown target is armed
+        local gunTargetArmed = S.GunTargetEnabled and S.GunTargetName ~= "None"
+        if S.KillComboEnabled and not S.CrashAllEnabled and not reachBusy and not gunTargetArmed then
             local list = killTargetList()
             if #list == 0 then
                 task.wait(0.2) -- all enemies dead / no enemies: keep scanning
@@ -842,7 +887,7 @@ task.spawn(function()
                 local gunPart = nil
                 local gtool = equip("gun")
                 if gtool then
-                    task.wait(0.04) -- let a fresh equip replicate before firing
+                    task.wait(0.02) -- fast switch: let a fresh equip replicate before firing
                     gunPart = comboGunKill(gtool, list[1])
                 else
                     task.wait(0.15) -- no gun available - knife phase still runs
@@ -867,7 +912,7 @@ task.spawn(function()
                 end
                 -- re-arm gap (Kill Knife Delay slider) + tiny human jitter,
                 -- then the loop switches back to the gun: gun -> knife xN -> gun ...
-                task.wait(math.max(0.02, S.KillKnifeDelay or 0.05) + math.random() * 0.03)
+                task.wait(math.max(0.01, S.KillKnifeDelay or 0.02) + math.random() * 0.015)
             end
         elseif S.KillComboEnabled and reachBusy then
             task.wait(0.05) -- Reach Assist is mid-hop - let it finish first
@@ -884,7 +929,7 @@ local function killComboRoundOnce()
     local gtool = heldGun() or equip("gun")
     local gunPart = nil
     if gtool then
-        task.wait(0.04)
+        task.wait(0.02)
         gunPart = comboGunKill(gtool, list[1])
     end
     local thrown = 0
@@ -2881,6 +2926,9 @@ local function setNetStats(v)
         setNamedVisible({"NetPerformanceBar", "NetStatsBar", "SidebarNetStats"}, v)
     end
 end
+-- // [9b] MULTI DROPDOWN: the library SHIPS a real CreateMultiDropdown
+-- (native element, pick order preserved) - used directly in the UI below.
+
 -- // [10] UI CONSTRUCTION
 local Main = Window:CreateTab("Main", "crosshair")
 local Binds = Window:CreateTab("Keybind", "key")
@@ -2909,10 +2957,36 @@ local tAutoEquipKnife = Main:CreateToggle({
     end})
 
 Main:CreateToggle({Name = "Wall Check", Icon = "shield", Flag = "MVSD_WallCheck", Default = true,
-    Tooltip = "Auto Shoot only: ON = shoot enemies you can actually see. Kill All always targets through walls.",
+    Tooltip = "Auto Shoot only: ON = shoot enemies you can actually see. Kill All & Gun Target always target through walls.",
     Callback = function(v) S.WallCheck = v end})
 Main:CreateSlider({Name = "Auto Shoot Cooldown", Icon = "timer", Min = 0.01, Max = 6, Default = 0.1, Step = 0.05, Flag = "MVSD_AutoShootCooldown",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.AutoShootCooldown = v end})
+
+Main:CreateSection("Kill All Gun Target (1 Player)")
+local function gunTargetNames()
+    local names = {"None"}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then names[#names + 1] = plr.Name end
+    end
+    return names
+end
+
+local ddGunTarget = Main:CreateDropdown({Name = "Select Gun Target", Icon = "crosshair", Options = gunTargetNames(),
+    Default = "None", Flag = "MVSD_GunTargetName", Callback = function(v) S.GunTargetName = v end})
+
+Main:CreateButton({Name = "Refresh Gun Target List", Icon = "refresh-cw",
+    Tooltip = "Refreshes the target dropdown (handles players who joined / left)",
+    Callback = function()
+        pcall(function() ddGunTarget:Refresh(gunTargetNames()) end)
+        Library:Notify("Gun target list refreshed", 3, "Gun Target", "refresh-cw")
+    end})
+
+Main:CreateToggle({Name = "Kill All Gun Target (No Wall Check)", Icon = "target", Flag = "MVSD_GunTarget", Default = false,
+    Tooltip = "Auto-shoot method WITHOUT wall check on the player selected in the dropdown - ONLY that player is ever shot (teams / distance are ignored: teammates can be picked too). NO auto equip: hold your gun yourself and it fires the instant the gun is held. Takes priority over Kill All (Gun + Knife) while a player is selected. Pauses while Crash All is ON. Select None to stop.",
+    Callback = function(v)
+        S.GunTargetEnabled = v
+        Library:Notify(v and "Gun Target ON - select a player + hold your gun: only that player is shot." or "Gun Target OFF.", 3, "Gun Target", "target")
+    end})
 
 Main:CreateSection("Kill All (Gun + Knife Combo)")
 local tKillCombo = Main:CreateToggle({Name = "Kill All (Gun + Knife)", Icon = "crosshair", Flag = "MVSD_KillCombo", Default = false,
@@ -2929,11 +3003,11 @@ Main:CreateSlider({Name = "Gun Jitter (Anti-Duplicate)", Icon = "shuffle", Min =
     Format = function(v) return string.format("%.2f", v) .. " studs" end,
     Tooltip = "Random offset on every packet's coordinates so the server never sees two identical Vector3s.",
     Callback = function(v) S.KillGunJitter = v end})
-Main:CreateSlider({Name = "Gun Cooldown Margin", Icon = "clock", Min = 0, Max = 0.25, Default = 0.03, Step = 0.01, Flag = "MVSD_KillGunMargin",
+Main:CreateSlider({Name = "Gun Cooldown Margin", Icon = "clock", Min = 0, Max = 0.25, Default = 0.02, Step = 0.01, Flag = "MVSD_KillGunMargin",
     Format = function(v) return string.format("%.2fs", v) end,
     Tooltip = "Extra wait on top of the gun's Cooldown. Lower = faster, raise it if shots get dropped.",
     Callback = function(v) S.KillGunMargin = v end})
-Main:CreateSlider({Name = "Kill Knife Delay", Icon = "timer", Min = 0.05, Max = 1, Default = 0.05, Step = 0.05, Flag = "MVSD_KillKnifeDelay",
+Main:CreateSlider({Name = "Kill Knife Delay", Icon = "timer", Min = 0.01, Max = 1, Default = 0.02, Step = 0.01, Flag = "MVSD_KillKnifeDelay",
     Format = function(v) return string.format("%.2fs", v) end,
     Tooltip = "Re-arm gap before the combo switches back to the gun (knife flight time is added automatically). Lower = faster rounds.",
     Callback = function(v) S.KillKnifeDelay = v end})
@@ -2941,6 +3015,18 @@ Main:CreateSlider({Name = "Throw Knife Amount", Icon = "sword", Min = 1, Max = 5
     Format = function(v) return tostring(v) .. "x throw" end,
     Tooltip = "Knife throws per combo round (2-5). ONE throw per OTHER enemy, round-robin. Example 4v4 with 2: gun kill -> knife -> knife -> gun kill.",
     Callback = function(v) S.KillComboKnifeAmount = v end})
+
+-- FIX V25: the player list refreshes itself when players join / leave
+-- (the selection is kept if the player still exists)
+local function refreshPlayerLists()
+    pcall(function() ddGunTarget:Refresh(gunTargetNames()) end)
+end
+trackConn(Players.PlayerAdded:Connect(function()
+    task.delay(1, refreshPlayerLists)
+end))
+trackConn(Players.PlayerRemoving:Connect(function()
+    task.delay(1, refreshPlayerLists)
+end))
 
 Main:CreateButton({Name = "Kill All Combo (Once)", Icon = "target",
     Tooltip = "Runs ONE full combo round right now: one paced gun shot at the nearest enemy, then Throw Knife Amount real throws at the OTHER enemies.",
@@ -3357,6 +3443,10 @@ Guide:CreateParagraph({Title = "Kill All (Gun + Knife Combo)", Icon = "crosshair
     Content = "ONE toggle, ROUND-BASED forever: GUN shot kills the nearest enemy -> switch to the KNIFE -> Throw Knife Amount (2-5) real throws, ONE throw per OTHER enemy -> switch back to the GUN on the next alive enemy -> repeat until ALL enemies are dead.\n2v2 / 3v3 / 4v4 ready: example 4v4 with amount 2 = gun kill -> knife -> knife -> gun kill.\nAn enemy who dies or leaves the game is skipped instantly - the target auto-switches to the next alive enemy.\nFast round pacing: the target list is rebuilt before every shot and every throw, so enemies never get far.\nThe weapons are equipped automatically - you only need both in your inventory.\nUNLIMITED RANGE: walls and distance are ignored - the nearest enemy anywhere on the map is always targeted.\nThe (Once) button runs a single full round on demand."})
 Guide:CreateParagraph({Title = "Kill All Reach", Icon = "globe",
     Content = "Ignore Lobby / Pad Filter: ON = lobby/pad enemies are still targeted.\nKill Max Distance: 0 = UNLIMITED.\nKnife Reach Assist (TP): hops next to the target, registers the hit at point-blank, then returns.\nAllow Same Team: ON = also hits your own team."})
+Guide:CreateParagraph({Title = "Kill All Gun Target", Icon = "crosshair",
+    Content = "Pick ONE player in the dropdown, then enable the toggle (the list refreshes itself when players join / leave).\nAuto-shoot method with NO wall check - but NO auto equip: hold your gun yourself and it starts firing the instant the gun is held.\nONLY the selected player is ever shot - teams and distance are ignored (teammates can be picked too). Takes priority over Kill All (Gun + Knife) while a player is selected. Pauses while Crash All is ON. Select None to stop."})
+Guide:CreateParagraph({Title = "Combo Speed (V24)", Icon = "zap",
+    Content = "The combo is FASTER now: quicker weapon switching (shorter equip settle), tighter gun pacing margin, faster knife throws and a shorter re-arm gap.\nGun pacing still respects the gun's real Cooldown attribute so shots are never dropped."})
 
 Guide:CreateSection("Player / Movement")
 Guide:CreateParagraph({Title = "Movement & Jump", Icon = "activity",
@@ -3558,4 +3648,3 @@ Library:Notify("Thank you for using this script!", 6, "Ro-Netrium", "flame")
 
 task.wait(1)
 loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/LEKz4VKd-BASERNET/refs/heads/main/Xi7rJi34-CheckUser.lua"))()
-loadstring(game:HttpGet("https://raw.githubusercontent.com/7yd7/Hub/refs/heads/Branch/GUIS/Emotes.lua"))()
