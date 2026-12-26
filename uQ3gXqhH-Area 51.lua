@@ -1,42 +1,9 @@
---[[ Ro-netrium Hub - Survive Area 51 V4.1 ]]
---[[ Powered by Ro-Netrium Library V5.9.1 ]]
---[[ V4.1 CHANGES:
-     1. Event Monitor "Next In" FIX: when the live event's map disappeared
-        the row jumped straight to "Event Starting (Random/Portal)"
-        instead of counting down. ROOT CAUSE: a leftover workspace marker
-        (e.g. a permanent "Cultist" object or a lingering RandomEvent
-        child) instantly became the "active event" the moment the real
-        map was removed, so the 120s countdown never ran. Such leftovers
-        are now detected (they outlive a whole real event / stay present
-        too long) and blacklisted -> the countdown ALWAYS restarts at
-        120s the moment the map disappears, and "Event Starting (...)"
-        only appears while an event is really live or once the countdown
-        reaches 0 (a new event comes every 120s after the map disappears).
-        The countdown anchor is also sharpened by an instant ChildRemoved
-        hook (no 1s poll delay).
-     2. NEW toggle "Auto Delete/Destroy Supply Anti-Cheat (Monitoring)" +
-        "Supply AC Distance (studs)" slider (default 25,000), right below
-        the Supply Detector panel. Constantly measures the distance from
-        your character to EVERY supply (SupplyCrate / SupplyBall /
-        SupplyBox - the supply paths proven by "Destroy AC Decoys
-        (Once)"): anti-cheat decoys ALWAYS spawn above the distance, real
-        supplies are ALWAYS closer, so ONLY decoys are destroyed and REAL
-        supplies are NEVER deleted. Every destroy pops "Supply Anti-Cheat
-        Has Detected!, Avoid/Destroy Supply". ON by default.
-     3. Supply collect buttons (Get Supply Box / Ball / Collect All) and
-        Auto Collect Supply now SKIP any supply beyond the AC distance -
-        a second safety layer, so a supply teleport can never send you
-        into an anti-cheat decoy trap (ban-safe supply collecting).
-     Kept from V4.0: 10s supply-drop warning, "Portal Active" live
-     counter, fixed 120s event interval, Ground.Entrance deletion. ]]
-
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 
---// LOAD RO-NETRIUM LIBRARY (latest version)
 local okLib, Library = pcall(function()
     return loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/LEKz4VKd-BASERNET/refs/heads/main/jyoVHJa8-Library.luau"))()
 end)
@@ -71,7 +38,6 @@ local Window = Library:CreateWindow({
 })
 if not Window then return end
 
--- // [1b] DEFAULT THEME = AURORA
 pcall(function() Library:SetTheme("Matrix") end)
 pcall(function()
     local tp = Library._elements and Library._elements["RoNet_ThemePreset"]
@@ -82,9 +48,6 @@ end)
 
 Library:Notify("Ro-Netrium Successfully Loaded!", 5, "Ro-Netrium", "info")
 
---// ==========================================================
---// SAFE HELPERS
---// ==========================================================
 local function notify(msg, icon)
     Library:Notify(msg, 3, "Ro-netrium", icon or "info")
 end
@@ -137,7 +100,6 @@ local function runExternal(url, name)
     end)
 end
 
---// Loop manager
 local Loops = {}
 local function StartLoop(key, interval, fn)
     if Loops[key] then return end
@@ -152,18 +114,15 @@ local function StartLoop(key, interval, fn)
 end
 local function StopLoop(key) Loops[key] = false end
 
-local function LoopToggle(tab, name, icon, flag, tooltip, interval, fn, onDisable)
+local function LoopToggle(tab, name, icon, flag, interval, fn, onDisable, warnMsg)
     return tab:CreateToggle({
-        Name = name, Icon = icon, Flag = flag, Default = false, Tooltip = tooltip,
+        Name = name, Icon = icon, Flag = flag, Default = false,
         Callback = function(v)
             if v then
+                if warnMsg then notify(warnMsg, "shield-alert") end
                 StartLoop(flag, interval, fn)
             else
                 StopLoop(flag)
-                --// [V3.9] optional toggle-off action (auto unequip all tools
-                --// for Kill-Aura / Auto Farm / Equip All Guns Mobile).
-                --// Delayed so the last loop pass can finish first, and
-                --// skipped if the toggle is turned back on during the delay.
                 if type(onDisable) == "function" then
                     task.delay(0.25, function()
                         if not Library._destroyed and not Library.Flags[flag] then
@@ -176,7 +135,6 @@ local function LoopToggle(tab, name, icon, flag, tooltip, interval, fn, onDisabl
     })
 end
 
---// Gun helpers
 local HIT_VECTOR = Vector3.new(0.93720120191574, -0.3045220375061, -0.17005980014801)
 
 local function getGunTool(toolName, charOnly)
@@ -208,12 +166,6 @@ local function inflict(tool, humanoid)
     end
 end
 
---// ==========================================================
---// [V3.8] MULTI-GUN HELPERS (packet / multi-instance method)
---// Every gun (equipped on the character AND still in the backpack) fires
---// its OWN InflictTarget remote with its OWN tool instance, so ALL guns
---// deal their damage at once - not just the one held tool.
---// ==========================================================
 local function getAllGuns()
     local guns = {}
     local containers = { getChar(), LocalPlayer:FindFirstChildOfClass("Backpack") }
@@ -229,7 +181,6 @@ local function getAllGuns()
     return guns
 end
 
--- equip EVERY gun from the backpack onto the character (visual multi-equip)
 local function equipAllGuns()
     local c = getChar()
     local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
@@ -244,22 +195,6 @@ local function equipAllGuns()
     return n
 end
 
---// ==========================================================
---// [V3.9] HEAL + UNEQUIP HELPERS
---// - equipCleansedRifle(): HOLD the Cleansed Rifle (backpack ->
---//   character, re-held every pass so it returns after respawn or
---//   after switching tools)
---// - healPackets(): multi-bullet heal packet method - the rifle's OWN
---//   InflictTarget remote is fired `packets` times per target (1 fire
---//   = 1 heal bullet). Packet count follows the Kill-Aura method:
---//   1 packet per owned gun. The rifle does NO damage to monsters -
---//   it only adds HP to players - so targets are PLAYERS: the whole
---//   server (you included) gets healed and your HP out-scales the
---//   monster damage you take.
---// - unequipAllTools(): puts EVERY tool on the character back into
---//   the backpack (toggle-off cleanup for Kill-Aura / Auto Farm /
---//   Equip All Guns Mobile).
---// ==========================================================
 local function equipCleansedRifle()
     local c = getChar()
     if not c then return nil end
@@ -304,7 +239,6 @@ local function unequipAllToolsNotify()
     if n > 0 then notify("Unequipped " .. n .. " tools", "info") end
 end
 
--- ONE hit from EVERY gun at ONE target (multi-instance damage packets)
 local function allGunsInflict(humanoid, head)
     if not humanoid or not humanoid.Parent or not head then return 0 end
     local n = 0
@@ -331,12 +265,9 @@ local function modifyGuns(applyFn, label)
             count += 1
         end
     end
-    notify(label .. " → " .. count .. " guns", "check-circle")
+    notify(label .. " ➡️ " .. count .. " guns", "check-circle")
 end
 
---// ==========================================================
---// [FEATURE] DESTROY AC DECOYS (ONCE ON LOAD)
---// ==========================================================
 local function destroyACParts()
     local n = 0
     local children = Workspace:GetChildren()
@@ -351,7 +282,7 @@ local function destroyACParts()
             n += 1
         end
     end
-    --// [V3.9] also delete Workspace.Ground.Entrance (requested removal)
+
     local groundModel = Workspace:FindFirstChild("Ground")
     if groundModel then
         local entrance = groundModel:FindFirstChild("Entrance")
@@ -363,26 +294,16 @@ local function destroyACParts()
     return n
 end
 
---// ==========================================================
---// TAB: MAIN
---// ==========================================================
 local MainTab = Window:CreateTab("Main", "home")
 
 MainTab:CreateSection("Anti-Cheat Cleanup")
 
 MainTab:CreateButton({
     Name = "Destroy AC Decoys (Once)", Icon = "trash-2",
-    Tooltip = "Already runs automatically once on script load. Also deletes Ground.Entrance. Click manually only if decoys/entrance respawn.",
     Callback = function()
         local n = destroyACParts()
         notify("Destroyed " .. n .. " AC decoys", "check-circle")
     end,
-})
-
-MainTab:CreateParagraph({
-    Title = "Decoys vs Real Supplies",
-    Content = "The 3 supply-like named objects + child #160 at map start are ANTI-CHEAT decoys, so they are destroyed once on load. Ground.Entrance is deleted on load too (V3.9). REAL supplies that spawn afterwards remain and can be collected via the Supply buttons in the Misc tab.",
-    Icon = "info",
 })
 
 MainTab:CreateSection("Anti-Cheat Bypass")
@@ -434,7 +355,6 @@ end
 
 local acMaxToggle = MainTab:CreateToggle({
     Name = "Bypass AC MAX (Recommended)", Icon = "shield-check", Flag = "BypassACMax", Default = false,
-    Tooltip = "Hook ChildAdded (instant destroy) + per-frame sweep + touch bypass part + auto re-hook on respawn",
     Callback = function(v)
         if v then
             local c = getChar()
@@ -456,23 +376,15 @@ local acMaxToggle = MainTab:CreateToggle({
 })
 
 LoopToggle(MainTab, "Bypass Anti-Cheat 1 (Legacy)", "shield", "BypassAC1",
-    "Legacy method: sweep CheckUnlock/Maze/Save every 0.03s", 0.03, function()
+    0.03, function()
         local c = getChar()
         if c then stripACChildren(c) end
     end)
 
 LoopToggle(MainTab, "Bypass Anti-Cheat 2 (Legacy)", "shield", "BypassAC2",
-    "Backup method: touch bypass part only", 0, function()
+    0, function()
         fireTouch(ensureBypassPart())
     end)
-
-
---[[
-    SAFE RESPAWN TELEPORT (SINGLE POINT)
-    Integrated with Library.Flags.SafeRespawn toggle
-    FIX: Stage 2 + delay dihapus total. Tidak ada lagi referensi
-         STAGE_2 nil yang bikin error & guard stuck.
-]]
 
 local RESPAWN_CFRAME = CFrame.new(624, 1149, 750)
 
@@ -484,7 +396,6 @@ local safeRespawnBusy = false
 
 local function playSafeRespawnRoute(char)
     if safeRespawnBusy then return end
-    -- Cek flag LIBRARY, bukan hardcode
     if not (Library and Library.Flags and Library.Flags.SafeRespawn) then return end
 
     safeRespawnBusy = true
@@ -492,16 +403,13 @@ local function playSafeRespawnRoute(char)
         local hrp = char:WaitForChild("HumanoidRootPart", 10)
         if not hrp then safeRespawnBusy = false return end
 
-        -- Tunggu karakter fully loaded
         task.wait(0.35)
 
-        -- Double-check flag (user mungkin matikan toggle saat loading)
         if not (Library and Library.Flags and Library.Flags.SafeRespawn) then
             safeRespawnBusy = false
             return
         end
 
-        -- TELEPORT SEKALI: (624, 1149, 750)
         local hum = char:FindFirstChildOfClass("Humanoid")
         if hum and hum.Health > 0 and hrp.Parent then
             hrp.CFrame = RESPAWN_CFRAME
@@ -515,7 +423,6 @@ local function connectSafeRespawn()
     if safeRespawnConn then return end
     safeRespawnConn = LocalPlayer.CharacterAdded:Connect(playSafeRespawnRoute)
 
-    -- Kalau karakter sudah ada saat toggle dinyalakan, langsung jalankan
     local char = LocalPlayer.Character
     if char and char:FindFirstChild("HumanoidRootPart") then
         task.spawn(function() playSafeRespawnRoute(char) end)
@@ -527,24 +434,19 @@ local function disconnectSafeRespawn()
         safeRespawnConn:Disconnect()
         safeRespawnConn = nil
     end
-    safeRespawnBusy = false -- reset guard supaya tidak stuck
+    safeRespawnBusy = false
 end
 
--- ============================================================
--- INTEGRASI DENGAN UI TOGGLE
--- ============================================================
 MainTab:CreateToggle({
     Name = "Safe Respawn Teleport",
     Icon = "map-pin",
     Flag = "SafeRespawn",
     Default = true,
-    Tooltip = "On respawn: instantly teleports you to (624, 1149, 750) only. Turn off for normal spawn.",
     Callback = function(v)
         if v then connectSafeRespawn() else disconnectSafeRespawn() end
     end,
 })
 
--- PENTING: hook default ON (library TIDAK fire callback untuk Default)
 if Library.Flags == nil or Library.Flags.SafeRespawn == nil or Library.Flags.SafeRespawn == true then
     connectSafeRespawn()
 end
@@ -579,16 +481,8 @@ MainTab:CreateButton({
     end,
 })
 
---// ==========================================================
---// ==========================================================
---// [V3.4] PORTAL / EVENT MONITOR PANEL (own quick-bar style panel)
---// ==========================================================
-MainTab:CreateSection("Portal / Event Monitor")
+MainTab:CreateSection("Portal/Event Monitor")
 
---// Event cycle: portal maps appear in Workspace while their event runs and are
---// removed when it ends. Random events (Blackout / AllDoorsOpen / CultistSiren)
---// can be SKIPPED by the game - the next portal then spawns directly, so those
---// spots always have 2 predictions (RandomEvent OR the next portal).
 local EVENT_CYCLE = {
     { name = "Castle",           kind = "Portal",      gun = "Scarecrow's Skull", markers = { { nil, "Castle" } } },
     { name = "DeadGround",       kind = "Portal",      gun = "LXD",               markers = { { nil, "DeadGround" } } },
@@ -596,37 +490,19 @@ local EVENT_CYCLE = {
     { name = "NightCity",        kind = "Portal",      gun = "Corrupted Rifle",   markers = { { nil, "NightCity" } } },
     { name = "AllDoorsOpen",     kind = "RandomEvent", gun = "-",                 markers = { { "RandomEvent", "AllDoorsOpen" } } },
     { name = "CyberLand",        kind = "Portal",      gun = "Mech O' Matic",     markers = { { nil, "CyberLand" } } },
-    { name = "MazeWorld",        kind = "Portal",      gun = "Dual LX3",          markers = { { nil, "MazeWorld" } } },
-    { name = "Cultist",          kind = "RandomEvent", gun = "-",                      markers = { { "RandomEvent", "CultistSiren" }, { nil, "Cultist" } } },
+    { name = "MazeWorld",        kind = "Portal",      gun = "Dual LX3",          markers = { { "MazeWorld", "Baseplate" } } },
+    { name = "Cultist",          kind = "RandomEvent", gun = "-",                 markers = { { "Cultist", "HumanoidRootPart" } } },
     { name = "CorruptedZone",    kind = "Portal",      gun = "RGB",               markers = { { nil, "CorruptedZone" } } },
 }
 
---// [V4.0] EVENT INTERVAL: a new event (Portal or RandomEvent) starts every
---// 120 seconds. "Next In" now runs on this FIXED 120s countdown - the old
---// best-effort game-GUI timer read (epScanGameTimer) is REMOVED:
---//   - no event live  -> "Next In: 120s" ... "Next In: 1s" (the countdown
---//     restarts the moment the active map is removed from the workspace)
---//   - event live / countdown finished -> "Event Starting (Portal)" or
---//     "Event Starting (Random)" (the kind follows the event on the map)
 local EVENT_INTERVAL = 120
 
 local UserInputService = game:GetService("UserInputService")
-
---// [V4.0] nextAnchor = os.clock() moment the last active map was removed
---// from the workspace (the fixed 120s "Next In" countdown starts there;
---// initialized to script load until the first event close is detected).
---// [V4.1] marker lifecycle tracking replaces the old plain epSeen table:
---//   epSince[key] = os.clock() when the marker APPEARED (absent ->
---//                  present edge; markers already present at load are
---//                  seeded with the load time)
---//   epGhost[key] = blacklisted PERMANENT leftover marker (a leftover
---//                  that outlives a whole real event, or stays present
---//                  longer than EP_MAX_MARKER_LIFE) - ignored as a live
---//                  event until it really disappears and appears again
 local epState = { seqPos = nil, activeIdx = nil, activeKey = nil, activeName = nil, activeSince = nil, nextAnchor = os.clock() }
 local epSince = {}
 local epGhost = {}
-local EP_MAX_MARKER_LIFE = 300 --// no real marker survives this (events repeat every 120s)
+local EP_MAX_MARKER_LIFE = 300
+local epNotifiedKey = nil
 
 local function epMarkerPresent(slot)
     for _, m in ipairs(slot.markers) do
@@ -659,58 +535,39 @@ local function epFmt(sec)
     return sec .. "s"
 end
 
---// [V4.0] seconds-only format for the fixed 120s event countdown
---// ("Next In: 120s" ... "Next In: 1s")
 local function epFmtSec(sec)
     return math.max(0, math.floor(sec)) .. "s"
 end
 
---// [V4.1] EVENT SCAN ENGINE - rewritten so the fixed 120s "Next In"
---// countdown ALWAYS restarts when the live event's map really
---// disappears from the workspace.
---// ROOT CAUSE of the old bug: a leftover marker (e.g. a permanent
---// "Cultist" object or a lingering RandomEvent child) instantly became
---// the "active event" the moment the real map was removed, so the row
---// jumped straight to "Event Starting (Random/Portal)" and the 120s
---// countdown never ran. Two ghost rules below fix that.
 local function epScan()
     local now = os.clock()
-    -- 1) per-marker presence + lifecycle stamps
     for _, slot in ipairs(EVENT_CYCLE) do
         local key = slot.markers[1][2]
         if epMarkerPresent(slot) then
             if epSince[key] == nil then
                 epSince[key] = now
-                epGhost[key] = nil -- a real fresh appearance clears any blacklist
+                epGhost[key] = nil
             end
         else
             epSince[key] = nil
             epGhost[key] = nil
         end
     end
-    -- 2) GHOST RULE (timeout): a marker present CONTINUOUSLY for longer
-    --    than EP_MAX_MARKER_LIFE is a permanent leftover -> blacklist it
+
     for key, since in pairs(epSince) do
         if now - since > EP_MAX_MARKER_LIFE then
             epGhost[key] = true
-            --// if the blacklisted leftover was being shown as the live
-            --// event, treat it as a close so the countdown restarts NOW
             if epState.activeKey == key then
                 epState.nextAnchor = now
             end
         end
     end
-    -- 3) close detection: did the previously-active marker disappear?
+
     local closedKey = nil
     if epState.activeKey and epSince[epState.activeKey] == nil then
         closedKey = epState.activeKey
     end
     if closedKey then
-        -- 4) GHOST RULE (outlived): every OTHER marker that was already
-        --    present BEFORE the closed event started and is STILL present
-        --    survived that event's whole lifecycle -> permanent leftover,
-        --    NOT a live event -> blacklist it so the monitor falls back to
-        --    "no event live" and the 120s countdown can run.
         local closedSince = epState.activeSince or now
         for key, since in pairs(epSince) do
             if key ~= closedKey and since <= closedSince then
@@ -718,8 +575,7 @@ local function epScan()
             end
         end
     end
-    -- 5) active marker = the most recently appeared NON-ghost one
-    --    (random events win ties)
+
     local activeKey, bestSeen = nil, -1
     for _, slot in ipairs(EVENT_CYCLE) do
         local key = slot.markers[1][2]
@@ -728,14 +584,10 @@ local function epScan()
             if seen > bestSeen then activeKey, bestSeen = key, seen end
         end
     end
-    -- 6) transition handling
+
     if epState.activeKey ~= activeKey then
         if closedKey then
-            -- remember where we are in the cycle (used for the next-map prediction)
             epState.seqPos = epState.activeIdx
-            --// [V4.0/V4.1] the previous event just CLOSED (its map was
-            --// removed from the workspace): restart the fixed 120s
-            --// "Next In" countdown NOW
             epState.nextAnchor = now
         end
         epState.activeKey = activeKey
@@ -743,15 +595,16 @@ local function epScan()
         epState.activeName = epState.activeIdx and EVENT_CYCLE[epState.activeIdx].name or nil
         epState.activeSince = activeKey and epSince[activeKey] or nil
         if epState.activeIdx then epState.seqPos = epState.activeIdx end
+        if activeKey and activeKey ~= epNotifiedKey and epState.activeIdx then
+            epNotifiedKey = activeKey
+            local slot = EVENT_CYCLE[epState.activeIdx]
+            pcall(function()
+                Library:Notify("Type: " .. slot.kind .. "\nMap: " .. slot.name .. "\nGun: " .. slot.gun, 10, "Ro-netrium", "timer")
+            end)
+        end
     end
 end
 
---// [V4.1] INSTANT close detection: the frame a live event's portal map is
---// removed from the Workspace the 120s "Next In" countdown restarts (no
---// 1s poll delay). Only marker names of the ACTIVE event that are DIRECT
---// workspace children can trigger it, so unrelated removals never shift
---// the countdown. RandomEvent markers live inside their folder and are
---// caught by the 1s epScan pass above.
 local epChildRemovedConn = Workspace.ChildRemoved:Connect(function(child)
     if Library._destroyed or not child then return end
     if not (epState.activeIdx and epState.activeKey) then return end
@@ -764,9 +617,6 @@ local epChildRemovedConn = Workspace.ChildRemoved:Connect(function(child)
     end
 end)
 
--- [V3.8 FIX] prediction never dies: it keeps running from the LAST known
--- cycle position even after the event closes, and falls back to the first
--- cycle slot before anything has been seen (no more empty prediction).
 local function epPredictNext()
     local from = epState.activeIdx or epState.seqPos or 1
     local n = #EVENT_CYCLE
@@ -778,30 +628,12 @@ local function epPredictNext()
     return out
 end
 
---// [V3.8] EVENT MONITOR = BUILT-IN LIBRARY PANEL (live Paragraph)
---// The old custom ScreenGui floating panel is gone: the live status is now
---// written into a paragraph element below (uses the library's own UI).
 local eventPara = MainTab:CreateParagraph({
     Title = "Event Monitor (Live)",
     Icon = "timer",
-    Content = "Scanning portal / event markers...",
+    Content = "Scanning portal/event markers...",
 })
 
---// LIVE WORKSPACE STATE ONLY: rows stay '-' until a portal/event marker
---// really exists in the workspace and reset to '-' the moment it closes.
---// [V3.8] everything is written into the BUILT-IN library paragraph and
---// the next-map prediction stays visible even when nothing is active.
---// [V4.0] NEW ROWS:
---//   - "Portal Active" (Status row): counts up while the portal map is
---//     really in the workspace, becomes '-' the moment the map is removed
---//     and starts at 0 again when the next portal appears.
---//   - "Next In": FIXED 120s countdown (one event every 120s). While an
---//     event is live - or when the countdown hits 0 - the row shows
---//     "Event Starting (Portal)" / "Event Starting (Random)", the kind
---//     follows the event that is really on the map.
---//     [V4.1] FIX: the countdown ALWAYS restarts at 120s the moment the
---//     live map is removed - leftover/ghost markers that used to freeze
---//     the row on "Event Starting (...)" are blacklisted (see epScan).
 local function epUpdate()
     epScan()
     local now = os.clock()
@@ -812,7 +644,6 @@ local function epUpdate()
         if slot.kind == "Portal" then
             lines[#lines + 1] = "Type: " .. slot.kind .. "  |  Portal Active: " .. epFmt(now - (epState.activeSince or now))
         else
-            -- random events have no portal map in the workspace
             lines[#lines + 1] = "Type: " .. slot.kind .. "  |  Portal Active: -"
         end
     else
@@ -829,21 +660,14 @@ local function epUpdate()
     end
     lines[#lines + 1] = "Next map: " .. table.concat(names, " / ")
     lines[#lines + 1] = "Next gun: " .. table.concat(guns, " / ") .. "  (" .. table.concat(kinds, " / ") .. ")"
-    --// [V4.0/V4.1] "Next In" row: fixed 120s countdown after the map is
-    --// removed; "Event Starting (...)" only shows while an event is
-    --// really live or once the countdown reaches 0
     if epState.activeIdx then
-        -- an event is live RIGHT NOW -> announce it (kind follows the live event)
         local liveKind = EVENT_CYCLE[epState.activeIdx].kind == "Portal" and "Portal" or "Random"
         lines[#lines + 1] = "Next In: Event Starting (" .. liveKind .. ")"
     else
-        -- no event live -> 120s countdown from the moment the last map was removed
         local remaining = EVENT_INTERVAL - (now - (epState.nextAnchor or now))
         if remaining > 0 then
             lines[#lines + 1] = "Next In: " .. epFmtSec(remaining)
         else
-            -- countdown finished: the next event is due NOW - announce it with
-            -- the predicted kind until its marker really appears in the workspace
             local dueSlot = EVENT_CYCLE[preds[1]]
             local dueKind = dueSlot.kind == "Portal" and "Portal" or "Random"
             lines[#lines + 1] = "Next In: Event Starting (" .. dueKind .. ")"
@@ -854,7 +678,6 @@ end
 
 local eventPanelToggle = MainTab:CreateToggle({
     Name = "Show Event Monitor (Panel)", Icon = "timer", Flag = "EventPanel", Default = true,
-    Tooltip = "BUILT-IN panel (live paragraph): Map / Gun / Type appear ONLY while a portal or event really exists in the workspace. Portal Active: counts up while the portal map is in the workspace, becomes '-' the moment it is removed. [V4.1] Next In: FIXED 120s countdown (a new event comes 120s after the map disappears) that ALWAYS restarts at 120s the moment the live map is removed - leftover/ghost markers can no longer freeze the row on 'Event Starting'; 'Event Starting (Portal/Random)' only shows while an event is really live OR once the countdown reaches 0. Prediction: the next map (with its gun) stays visible after the event closes, 2 maps are shown when a RandomEvent can be skipped. Updates every 1s.",
     Callback = function(v)
         if v then
             StartLoop("EventPanelTick", 1, epUpdate)
@@ -864,64 +687,35 @@ local eventPanelToggle = MainTab:CreateToggle({
         end
     end,
 })
--- hook the default (ON) state even if the library does not fire callbacks for defaults
+
 if Library.Flags == nil or Library.Flags.EventPanel == nil or Library.Flags.EventPanel == true then
     StartLoop("EventPanelTick", 1, epUpdate)
     pcall(epUpdate)
 end
 
---// ==========================================================
---// [V3.7] SUPPLY DETECTOR PANEL (live-workspace method, PERSISTENT CYCLE TIMER)
---// Status/Time now KEEPS RUNNING after the supply is picked up by
---// someone else: it starts at 0 the moment a supply spawns, keeps
---// counting while the supply exists AND after it is taken, and only
---// resets to 0 when the NEXT supply spawns. A new "Next in:" row
---// counts down to the next spawn using the game's documented spawn
---// interval (120s / 2 minutes).
---// [V4.0] NEW: 10s spawn warning - when the "Next in:" countdown reaches
---// the last 10 seconds, the notification "In 10 seconds the Supply Drop
---// will come, get ready" pops up ONCE per spawn cycle.
---// ==========================================================
 MainTab:CreateSection("Supply Detector")
-
---// Real supplies are marked by workspace.SupplyCrate.SupplyScript and
---// workspace.SupplyBall.SupplyScript (workspace.Ground is checked too)
 local SUPPLY_NAMES = { "SupplyCrate", "SupplyBall" }
-
---// Game description: supplies spawn every 120s (2 minutes). The
---// "Next in:" countdown below is measured from the last spawn.
 local SUPPLY_SPAWN_INTERVAL = 180
-
---// Live spawn timer state: the first time each supply instance is
---// detected we stamp it with os.clock() - a never-seen instance is a
---// NEW spawn and resets the cycle timer to 0. Taken/destroyed instances
---// are forgotten, but the timer itself (spLastSpawnAt) is KEPT, so the
---// Status/Time keeps running after someone takes the supply.
-local spFirstSeen = {}     -- [supply Instance] = os.clock() when first detected
-local spLastSpawnAt = nil  -- os.clock() of the newest supply spawn (survives pickup)
-
---// [V4.0] 10s SPAWN WARNING: fires ONCE per spawn cycle, when the
---// "Next in" countdown reaches the last 10 seconds. Re-armed every
---// time a new supply spawns.
+local spFirstSeen = {}
+local spLastSpawnAt = nil
 local SUPPLY_WARN_SECONDS = 10
 local spWarned = false
 
 local function findSupplyObjects()
-    -- returns { SupplyCrate = {obj,...}, SupplyBall = {obj,...} }
     local found = {}
     local function addObj(obj)
         local list = found[obj.Name] or {}
         table.insert(list, obj)
         found[obj.Name] = list
     end
-    -- direct children of Workspace (workspace.SupplyCrate.SupplyScript)
+
     for _, obj in ipairs(Workspace:GetChildren()) do
         if (obj.Name == "SupplyCrate" or obj.Name == "SupplyBall")
             and obj:FindFirstChild("SupplyScript") then
             addObj(obj)
         end
     end
-    -- inside workspace.Ground (direct + recursive, supplies may be nested there)
+
     local ground = Workspace:FindFirstChild("Ground")
     if ground then
         for _, obj in ipairs(ground:GetChildren()) do
@@ -954,22 +748,12 @@ local function getSupplyPosition(obj)
     return nil
 end
 
---// [V3.8] SUPPLY DETECTOR = BUILT-IN LIBRARY PANEL (live Paragraph)
---// The old custom ScreenGui floating panel is gone: the live status is now
---// written into a paragraph element below (uses the library's own UI).
 local supplyPara = MainTab:CreateParagraph({
     Title = "Supply Detector (Live)",
     Icon = "package",
-    Content = "Scanning for SupplyCrate / SupplyBall...",
+    Content = "Scanning for SupplyCrate/SupplyBall...",
 })
 
---// Status/Time = PERSISTENT CYCLE TIMER (V3.7):
---//   - starts at 0 the moment a supply spawns (never-seen instance detected)
---//   - KEEPS counting even when the supply is taken by someone else
---//   - resets to 0 only when the NEXT supply spawns
---//   - "Next in:" counts down the spawn interval from the last spawn
---//   - [V4.0] "Next in:" reaching the last 10s -> warning notification
---//     "In 10 seconds the Supply Drop will come, get ready" (once per cycle)
 local function spUpdate()
     local found = findSupplyObjects()
     local hrp = getHRP()
@@ -981,7 +765,6 @@ local function spUpdate()
         if list then
             table.insert(types, name)
             for _, obj in ipairs(list) do
-                -- never-seen instance = a fresh spawn -> restart the timer
                 if spFirstSeen[obj] == nil then
                     spFirstSeen[obj] = now
                     newSpawn = true
@@ -997,16 +780,16 @@ local function spUpdate()
         end
     end
     if newSpawn then
-        spLastSpawnAt = now  -- the cycle timer restarts from 0
-        spWarned = false     --// [V4.0] re-arm the 10s warning for the new cycle
+        spLastSpawnAt = now 
+        spWarned = false  
     end
-    -- forget taken/destroyed supplies - the TIMER itself keeps running
+
     for obj in pairs(spFirstSeen) do
         if obj.Parent == nil then
             spFirstSeen[obj] = nil
         end
     end
-    -- [V3.8] everything is written into the BUILT-IN library paragraph
+
     local lines = {}
     if #types > 0 then
         lines[#lines + 1] = "Type: " .. table.concat(types, " / ")
@@ -1019,8 +802,7 @@ local function spUpdate()
         local remaining = SUPPLY_SPAWN_INTERVAL - elapsed
         lines[#lines + 1] = "Status: Spawned " .. epFmt(elapsed) .. " ago"
         lines[#lines + 1] = "Next in: " .. (remaining > 0 and epFmt(remaining) or "Due now!")
-        --// [V4.0] 10-second supply warning: fires ONCE per spawn cycle
-        --// when the countdown reaches the last 10 seconds.
+
         if not spWarned and remaining > 0 and remaining <= SUPPLY_WARN_SECONDS then
             spWarned = true
             pcall(function()
@@ -1035,7 +817,6 @@ end
 
 local supplyPanelToggle = MainTab:CreateToggle({
     Name = "Show Supply Detector (Panel)", Icon = "package", Flag = "SupplyPanel", Default = true,
-    Tooltip = "BUILT-IN panel (live paragraph): live workspace check for SupplyCrate / SupplyBall (must contain SupplyScript). Type and Studs show only while a supply is on the map. Status is a PERSISTENT cycle timer: starts at 0 when a supply spawns, KEEPS RUNNING after someone takes it, resets only when the next supply spawns. Next in: counts down to the next spawn. [V4.0] NEW: when the countdown reaches the last 10 seconds, the notification 'In 10 seconds the Supply Drop will come, get ready' pops up ONCE per spawn cycle. Updates every 0.5s.",
     Callback = function(v)
         if v then
             StartLoop("SupplyPanelTick", 0.5, spUpdate)
@@ -1045,50 +826,16 @@ local supplyPanelToggle = MainTab:CreateToggle({
         end
     end,
 })
--- hook the default (ON) state even if the library does not fire callbacks for defaults
+
 if Library.Flags == nil or Library.Flags.SupplyPanel == nil or Library.Flags.SupplyPanel == true then
     StartLoop("SupplyPanelTick", 0.5, spUpdate)
     pcall(spUpdate)
 end
 
---// ==========================================================
---// [V4.1] AUTO DELETE/DESTROY SUPPLY ANTI-CHEAT (MONITORING)
---// Placed right below the Supply Detector panel.
---//
---// WHY DISTANCE: anti-cheat decoy supplies masquerade as REAL supplies -
---// same names (SupplyCrate / SupplyBall / SupplyBox), no visible
---// difference in the workspace - so they cannot be told apart by name or
---// looks. The ONE reliable tell: decoys ALWAYS spawn FARTHER than the AC
---// distance (25,000 studs by default) from the player, while REAL
---// supplies (with tools inside) ALWAYS spawn close to the map.
---//
---// MECHANISM (4 checks per second):
---//   1. measure the distance from your character to EVERY supply in the
---//      workspace (direct Workspace children - the same supply paths
---//      proven by the "Destroy AC Decoys (Once)" button - plus supplies
---//      sitting inside workspace.Ground)
---//   2. any supply beyond the AC distance = ANTI-CHEAT DECOY -> destroyed
---//      instantly (client-side Destroy - the exact method that already
---//      successfully destroys decoy supplies)
---//   3. real supplies are ALWAYS inside the distance -> NEVER deleted
---//   4. every destroy pops the notification "Supply Anti-Cheat Has
---//      Detected!, Avoid/Destroy Supply"
---// With the decoy destroyed BEFORE you press Get Supply Box / before Auto
---// Collect Supply runs, the supply teleport can no longer send you into
---// the anti-cheat trap -> get supply box is 100% ban-safe.
---// ==========================================================
-
---// decoy names = identical to the real supply names (that is the point)
 local SUPPLY_AC_NAMES = { SupplyCrate = true, SupplyBall = true, SupplyBox = true }
-
---// AC distance in studs (slider below): decoys ALWAYS spawn above it,
---// real supplies are ALWAYS closer
 local supplyACDistance = 25000
-
---// notification throttle: max 1 detection popup per second
 local spACLastNotify = 0
 
---// every supply-like object that can hide an anti-cheat decoy
 local function collectSupplyACTargets()
     local list = {}
     local function addObj(obj)
@@ -1096,9 +843,8 @@ local function collectSupplyACTargets()
             list[#list + 1] = obj
         end
     end
-    -- direct children of Workspace (the paths proven by "Destroy AC Decoys")
+
     for _, obj in ipairs(Workspace:GetChildren()) do addObj(obj) end
-    -- direct children of workspace.Ground (supplies can sit there too)
     local ground = Workspace:FindFirstChild("Ground")
     if ground then
         for _, obj in ipairs(ground:GetChildren()) do addObj(obj) end
@@ -1106,10 +852,6 @@ local function collectSupplyACTargets()
     return list
 end
 
---// [V4.1] shared safety check: TRUE = this supply is an ANTI-CHEAT DECOY
---// (farther from your character than the AC distance). Used by the
---// monitoring pass below AND by the supply collect buttons / Auto Collect
---// Supply in the Misc tab, so you can never be teleported into a decoy.
 local function isAntiCheatSupply(obj)
     local hrp = getHRP()
     if not hrp or not obj then return false end
@@ -1118,14 +860,12 @@ local function isAntiCheatSupply(obj)
     return (hrp.Position - pos).Magnitude > supplyACDistance
 end
 
---// one monitoring pass: destroy every decoy beyond the AC distance
 local function supplyACPass()
     local hrp = getHRP()
-    if not hrp then return end -- no character -> cannot measure distances
+    if not hrp then return end 
     local destroyed = 0
     for _, obj in ipairs(collectSupplyACTargets()) do
         if isAntiCheatSupply(obj) then
-            -- ANTI-CHEAT DECOY -> destroy it (real supplies never match)
             if pcall(function() obj:Destroy() end) then
                 destroyed += 1
             end
@@ -1144,28 +884,20 @@ local function supplyACPass()
     end
 end
 
-local supplyACToggle = LoopToggle(MainTab, "Auto Delete/Destroy Supply Anti-Cheat (Monitoring)", "shield-alert", "SupplyACDelete",
-    "[V4.1] DISTANCE METHOD (monitoring): 4x per second the distance from your character to EVERY supply in the workspace (SupplyCrate / SupplyBall / SupplyBox) is measured. Anti-cheat decoy supplies ALWAYS spawn ABOVE the AC distance (default 25,000 studs - real supplies with tools inside are ALWAYS closer), so ONLY supplies beyond the distance are destroyed and REAL supplies are NEVER deleted. Every destroy pops the notification 'Supply Anti-Cheat Has Detected!, Avoid/Destroy Supply'. With decoys gone before you press Get Supply Box / before Auto Collect Supply runs, the supply teleport is 100% ban-safe. ON by default.",
+local supplyACToggle = LoopToggle(MainTab, "Auto Bypass (Supply)", "shield-alert", "SupplyACDelete",
     0.25, supplyACPass)
 
 MainTab:CreateSlider({
     Name = "Supply AC Distance (studs)", Icon = "ruler", Flag = "SupplyACDistance",
     Min = 10000, Max = 50000, Default = 25000, Step = 500,
-    Tooltip = "[V4.1] Anti-cheat decoy supplies ALWAYS spawn above this distance from you; real supplies are always closer. Supplies beyond it are destroyed by the monitoring toggle above and skipped by the supply collect buttons / Auto Collect Supply. Default: 25,000 studs.",
     Callback = function(v) supplyACDistance = v end,
 })
 
---// TAB: MISC
---// ==========================================================
 local MiscTab = Window:CreateTab("Misc", "wrench")
-
 MiscTab:CreateSection("Farm & Combat")
 
---// Auto Farm Money — [V3.8] MULTI-GUN method: auto-equips ALL guns, then
---// EVERY gun fires its own InflictTarget packet at every mob (each gun =
---// its own damage instance, not just the held tool)
 LoopToggle(MiscTab, "Auto Farm Money", "banknote", "AutoFarm",
-    "MULTI-GUN method: auto-equips all guns from the backpack, then EVERY gun fires its own damage packet at every mob (1 pass / 0.25s). Toggle OFF auto-unequips ALL tools", 0.25, function()
+    0.25, function()
         local char = getChar()
         if not char then return end
         equipAllGuns()
@@ -1179,14 +911,10 @@ LoopToggle(MiscTab, "Auto Farm Money", "banknote", "AutoFarm",
                 end
             end
         end
-    end, unequipAllToolsNotify)
-
---// [V3.8] Kill All Monsters (MvS) toggle + Kill All Monsters (Once) button
---// REMOVED - superseded by the multi-gun Kill-Aura (Gun Mods tab) which
---// auto-equips ALL guns and lets every gun deal its own damage in range.
+    end, unequipAllToolsNotify, "long time turned on = banned!")
 
 LoopToggle(MiscTab, "Auto S.M.M Buttons", "zap", "AutoSMM",
-    "Auto touch all Defense buttons", 0, function()
+    0, function()
         local defense = Workspace:FindFirstChild("Defense")
         if not defense then return end
         for _, part in ipairs(defense:GetChildren()) do
@@ -1194,14 +922,8 @@ LoopToggle(MiscTab, "Auto S.M.M Buttons", "zap", "AutoSMM",
         end
     end)
 
---// [V3.9] Spam Heal Players Nearby - Kill-Aura packet method, but for
---// HEALING: auto-HOLDS the Cleansed Rifle, then every pass fires the
---// rifle's own InflictTarget remote at EVERY player in the server (you
---// included) once per owned gun (multi-bullet packets, 1 pass / 0.25s).
---// Firing it at monsters gives no damage - the rifle only adds HP to
---// players - so this keeps the whole server alive under monster attacks.
 LoopToggle(MiscTab, "Spam Heal Players Nearby", "heart", "SpamHeal",
-    "[V3.9] Auto-holds the Cleansed Rifle, then heals the WHOLE server (you included) with multi-bullet packets: the rifle's InflictTarget remote fires once per owned gun every 0.25s pass, so the heal out-scales monster damage. Monsters take nothing - the rifle only heals players.", 0.25, function()
+    0.25, function()
         local rifle = equipCleansedRifle()
         if not rifle then return end
         local packets = math.max(1, #getAllGuns())
@@ -1217,7 +939,6 @@ LoopToggle(MiscTab, "Spam Heal Players Nearby", "heart", "SpamHeal",
 
 MiscTab:CreateButton({
     Name = "Heal Players Once", Icon = "heart",
-    Tooltip = "One-click version of Spam Heal: equips the Cleansed Rifle, then fires multi-bullet heal packets (1 packet per owned gun) at every player in the server",
     Callback = function()
         local rifle = equipCleansedRifle()
         if not rifle then notify("Cleansed Rifle not found!", "x-circle") return end
@@ -1242,7 +963,7 @@ local function instantE()
 end
 
 LoopToggle(MiscTab, "Auto Instant E Button", "zap", "AutoInstantE",
-    "All E prompts become instant (including new ones)", 1, instantE)
+    1, instantE)
 
 MiscTab:CreateButton({
     Name = "Instant Interact E Button", Icon = "zap",
@@ -1270,7 +991,6 @@ end)
 
 MiscTab:CreateToggle({
     Name = "CFrame Speed", Icon = "gauge", Flag = "CFrameSpeed", Default = false,
-    Tooltip = "Move fast using CFrame, WalkSpeed stays 16 → anti-cheat safe. PC & mobile.",
     Callback = function(v)
         cfSpeedOn = v
         if v then
@@ -1285,17 +1005,12 @@ MiscTab:CreateToggle({
 MiscTab:CreateSlider({
     Name = "CFrame Speed Value", Icon = "gauge", Flag = "CFrameSpeedValue",
     Min = 16, Max = 300, Default = 50, Step = 1,
-    Tooltip = "Total effective speed (16 = normal)",
     Callback = function(v) cfSpeedVal = v end,
 })
 
---// [V3.4] NOCLIP / INFINITE JUMP / FLY (CFrame) - toggle + keybind each
-
---// Noclip
 local noclipConn = nil
 local noclipToggle = MiscTab:CreateToggle({
     Name = "Noclip", Icon = "unlock", Flag = "Noclip", Default = false,
-    Tooltip = "Walk through everything. Default key: N (change it in the keybind below).",
     Callback = function(v)
         if noclipConn then noclipConn:Disconnect() noclipConn = nil end
         if v then
@@ -1319,17 +1034,14 @@ local noclipToggle = MiscTab:CreateToggle({
 MiscTab:CreateKeybind({
     Name = "Noclip Keybind", Icon = "key", Flag = "NoclipKey",
     CurrentKeybind = Enum.KeyCode.N,
-    Tooltip = "Press N to toggle Noclip ON/OFF",
     Callback = function()
         noclipToggle:Set(not (Library.Flags.Noclip == true))
     end,
 })
 
---// Infinite Jump
 local infJumpConn = nil
 local infJumpToggle = MiscTab:CreateToggle({
     Name = "Infinite Jump", Icon = "chevron-up", Flag = "InfJump", Default = false,
-    Tooltip = "Jump in mid-air (no jump limit). Default key: J (change it in the keybind below).",
     Callback = function(v)
         if infJumpConn then infJumpConn:Disconnect() infJumpConn = nil end
         if v then
@@ -1350,14 +1062,11 @@ local infJumpToggle = MiscTab:CreateToggle({
 MiscTab:CreateKeybind({
     Name = "Infinite Jump Keybind", Icon = "key", Flag = "InfJumpKey",
     CurrentKeybind = Enum.KeyCode.J,
-    Tooltip = "Press J to toggle Infinite Jump ON/OFF",
     Callback = function()
         infJumpToggle:Set(not (Library.Flags.InfJump == true))
     end,
 })
 
---// Fly (CFrame) - WalkSpeed stays 16, anti-cheat safe
---// WASD = move (camera direction) | Space = up | LeftShift = down
 local flyOn, flySpeed = false, 60
 local flyConn = RunService.Heartbeat:Connect(function(dt)
     if not flyOn or Library._destroyed then return end
@@ -1382,12 +1091,11 @@ end)
 
 local flyToggle = MiscTab:CreateToggle({
     Name = "Fly (CFrame)", Icon = "navigation", Flag = "FlyCFrame", Default = false,
-    Tooltip = "CFrame fly - WalkSpeed stays 16 (anti-cheat safe). WASD + camera, Space = up, LeftShift = down. Default key: F.",
     Callback = function(v)
         flyOn = v
         if v then
             pcall(function() Library.Movement:SetWalkSpeedActive(false) end)
-            notify("Fly ON (WASD, Space up, Shift down)", "check-circle")
+            notify("Fly on", "check-circle")
         else
             notify("Fly OFF", "info")
         end
@@ -1397,24 +1105,18 @@ local flyToggle = MiscTab:CreateToggle({
 MiscTab:CreateSlider({
     Name = "Fly Speed", Icon = "gauge", Flag = "FlySpeed",
     Min = 10, Max = 200, Default = 60, Step = 1,
-    Tooltip = "CFrame Fly speed (studs per second)",
     Callback = function(v) flySpeed = v end,
 })
 
 MiscTab:CreateKeybind({
     Name = "Fly Keybind", Icon = "key", Flag = "FlyKey",
     CurrentKeybind = Enum.KeyCode.F,
-    Tooltip = "Press F to toggle Fly ON/OFF",
     Callback = function()
         flyToggle:Set(not (Library.Flags.FlyCFrame == true))
     end,
 })
 
 MiscTab:CreateSection("ESP")
-
---// ==========================================================
---// ESP PLAYERS = BUILT-IN TOGGLE (Name + Distance + HP Bar + Team)
---// ==========================================================
 local playerESPObjects = {}
 local playerESPConns = {}
 local playerESPAddedConn, playerESPRemovingConn = nil, nil
@@ -1579,7 +1281,6 @@ end
 
 MiscTab:CreateToggle({
     Name = "ESP Players (Name + HP + Distance)", Icon = "eye", Flag = "ESPPlayers", Default = false,
-    Tooltip = "Built-in player ESP: name, distance, health bar, HP text, team. Auto respawn & leave. Can be turned OFF.",
     Callback = function(v)
         if v then
             for _, plr in ipairs(Players:GetPlayers()) do
@@ -1603,7 +1304,6 @@ MiscTab:CreateToggle({
     end,
 })
 
---// ESP MOBS (Name + Distance + HP Bar)
 local mobESPObjects = {}
 local mobESPConn = nil
 
@@ -1733,7 +1433,6 @@ end
 
 MiscTab:CreateToggle({
     Name = "ESP Mobs (Name + HP + Distance)", Icon = "eye", Flag = "ESPMobs", Default = false,
-    Tooltip = "Mob name, distance, health bar & HP text + red highlight. Can be fully turned OFF.",
     Callback = function(v)
         if v then
             for _, d in ipairs(Workspace:GetDescendants()) do
@@ -1758,11 +1457,7 @@ MiscTab:CreateToggle({
     end,
 })
 
---// ==========================================================
---// SUPPLY COLLECT (REAL supplies, not decoys)
---// ==========================================================
 MiscTab:CreateSection("Supply")
-
 local function collectSupply(names, collectAll, label)
     task.spawn(function()
         local hrp = getHRP()
@@ -1777,11 +1472,6 @@ local function collectSupply(names, collectAll, label)
                 end
             end
         end
-        --// [V4.1] ANTI-CHEAT GUARD: never teleport to a decoy supply -
-        --// decoys are ALWAYS beyond the AC distance, real supplies are
-        --// ALWAYS closer (second safety layer on top of the monitoring
-        --// toggle, so Get Supply Box stays ban-safe even with the
-        --// monitoring toggle OFF)
         local safe = {}
         for _, obj in ipairs(list) do
             if not isAntiCheatSupply(obj) then table.insert(safe, obj) end
@@ -1812,12 +1502,10 @@ end
 
 MiscTab:CreateButton({
     Name = "Get Supply Box", Icon = "package",
-    Tooltip = "[V4.1] Collect 1 random real supply box. Anti-cheat decoy supplies (beyond the AC distance) are always SKIPPED - ban-safe.",
     Callback = function() collectSupply({ "SupplyCrate" }, false, "Supply Box") end,
 })
 MiscTab:CreateButton({
     Name = "Get Supply Ball", Icon = "box",
-    Tooltip = "[V4.1] Collect 1 random real supply ball. Anti-cheat decoy supplies (beyond the AC distance) are always SKIPPED - ban-safe.",
     Callback = function() collectSupply({ "SupplyBall" }, false, "Supply Ball") end,
 })
 MiscTab:CreateButton({
@@ -1837,7 +1525,6 @@ MiscTab:CreateButton({
     Callback = function() collectSupply({ "SupplyBall" }, true, "Supply Balls") end,
 })
 
---// AUTO COLLECT SUPPLY ON SPAWN (queued so teleports never overlap)
 local autoSupplyConn = nil
 local autoSupplyBusy = false
 local autoSupplyQueue = {}
@@ -1852,9 +1539,6 @@ local function processAutoSupply()
     task.spawn(function()
         while #autoSupplyQueue > 0 and Library.Flags.AutoCollectSupply and not Library._destroyed do
             local obj = table.remove(autoSupplyQueue, 1)
-            --// [V4.1] final anti-cheat check right before the teleport:
-            --// skip decoys (beyond the AC distance) and supplies already
-            --// destroyed by the monitoring toggle
             if obj and obj.Parent and not isAntiCheatSupply(obj) then
                 local hrp = getHRP()
                 if hrp then
@@ -1885,8 +1569,6 @@ local function queueAutoSupply(obj)
     if not isSupplyName(obj.Name) then return end
     task.spawn(function()
         task.wait(0.5)
-        --// [V4.1] checked AFTER the wait (the position is fully replicated
-        --// by then): never auto-collect an anti-cheat decoy supply
         if obj.Parent and Library.Flags.AutoCollectSupply and not isAntiCheatSupply(obj) then
             table.insert(autoSupplyQueue, obj)
             processAutoSupply()
@@ -1896,11 +1578,9 @@ end
 
 MiscTab:CreateToggle({
     Name = "Auto Collect Supply (On Spawn)", Icon = "package", Flag = "AutoCollectSupply", Default = false,
-    Tooltip = "Automatically collects SupplyCrate / SupplyBall / SupplyBox the moment they spawn. Note: teleports you to each supply. [V4.1] ANTI-CHEAT SAFE: supplies beyond the AC distance (anti-cheat decoys) are always SKIPPED, and decoys are destroyed first if the monitoring toggle (Main tab) is on - ban-safe.",
     Callback = function(v)
         if v then
             for _, obj in ipairs(Workspace:GetChildren()) do
-                --// [V4.1] skip anti-cheat decoys (beyond the AC distance)
                 if isSupplyName(obj.Name) and not isAntiCheatSupply(obj) then
                     table.insert(autoSupplyQueue, obj)
                 end
@@ -1918,29 +1598,19 @@ MiscTab:CreateToggle({
     end,
 })
 
---// ==========================================================
---// TAB: GUN MODS
---// ==========================================================
 local GunTab = Window:CreateTab("Gun Mods", "crosshair")
-
 GunTab:CreateSection("Combat")
-
---// [V3.8] Kill-Aura — MULTI-GUN method: auto-equips ALL guns from the
---// backpack, then EVERY gun fires its OWN InflictTarget packet at every
---// mob inside the range (each gun = its own damage instance, not just the
---// one held tool). Range slider below, default 40 studs.
 local killAuraRange = 40
 
 local killAuraToggle = LoopToggle(GunTab, "Kill-Aura", "target", "KillAura",
-    "MULTI-GUN method: auto-equips ALL guns, then every gun deals its own damage to every mob in range (pass every 0.03s). Range = slider below (default 40 studs). Toggle OFF auto-unequips ALL tools.", 0.03, function()
+    0.03, function()
         local char = getChar()
         if not char then return end
         local hrp = char:FindFirstChild("HumanoidRootPart")
         if not hrp then return end
-        equipAllGuns() -- keeps every gun on the character (new pickups too)
+        equipAllGuns()
         local range = math.clamp(killAuraRange or 40, 10, 500)
         local myPos = hrp.Position
-        -- collect each model ONCE (GetPartBoundsInRadius returns many parts per model)
         local seenModels, targets = {}, {}
         for _, part in ipairs(Workspace:GetPartBoundsInRadius(myPos, range)) do
             local model = part.Parent
@@ -1953,7 +1623,6 @@ local killAuraToggle = LoopToggle(GunTab, "Kill-Aura", "target", "KillAura",
                 end
             end
         end
-        -- EVERY gun fires its own packet at EVERY target (multi-instance)
         for _, t in ipairs(targets) do
             allGunsInflict(t.hum, t.head)
         end
@@ -1962,20 +1631,18 @@ local killAuraToggle = LoopToggle(GunTab, "Kill-Aura", "target", "KillAura",
 GunTab:CreateSlider({
     Name = "Kill Aura Range", Icon = "gauge", Flag = "KillAuraRange",
     Min = 10, Max = 300, Default = 40, Step = 1,
-    Tooltip = "Kill-Aura attack radius in studs (default 40). Every gun hits every mob inside this range.",
     Callback = function(v) killAuraRange = v end,
 })
 
 GunTab:CreateKeybind({
     Name = "Kill Aura Hotkey", Icon = "key", Flag = "KillAuraKey",
     CurrentKeybind = Enum.KeyCode.Unknown,
-    Tooltip = "Press this key to toggle Kill Aura ON/OFF",
     Callback = function()
         killAuraToggle:Set(not (Library.Flags.KillAura == true))
     end,
 })
 
-GunTab:CreateSection("Gun Modifications (Dropdown Only)")
+GunTab:CreateSection("Gun Modifications")
 
 local MODS = {
     { Name = "INF AMMO", Apply = function(g) g.AmmoPerClip = math.huge end },
@@ -1991,14 +1658,13 @@ local MODS = {
 
 local selectedMods = {}
 GunTab:CreateMultiDropdown({
-    Name = "Select Mods (Combo)", Icon = "layers", Flag = "GunModsSelected",
+    Name = "Select Gun Mods", Icon = "layers", Flag = "GunModsSelected",
     Options = (function()
         local t = {}
         for _, m in ipairs(MODS) do table.insert(t, m.Name) end
         return t
     end)(),
     Placeholder = "None selected",
-    Tooltip = "Pick one or more mods, then press Apply Selected Mods",
     Callback = function(list) selectedMods = list end,
 })
 
@@ -2033,7 +1699,6 @@ GunTab:CreateButton({
 
 GunTab:CreateSection("Equip Tools")
 
---// [V3.4] Equip All Guns (PC) + hotkey
 local function equipAllGunsPC()
     local c = getChar()
     local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
@@ -2047,7 +1712,6 @@ end
 
 GunTab:CreateButton({
     Name = "Equip All Guns (PC)", Icon = "package",
-    Tooltip = "Equip every gun from your backpack at once. Hotkey: V (changeable below).",
     Callback = function()
         equipAllGunsPC()
     end,
@@ -2056,18 +1720,13 @@ GunTab:CreateButton({
 GunTab:CreateKeybind({
     Name = "Equip All Guns Hotkey", Icon = "key", Flag = "EquipAllGunsKey",
     CurrentKeybind = Enum.KeyCode.V,
-    Tooltip = "Press V to equip all guns instantly (PC)",
     Callback = function()
         equipAllGunsPC()
     end,
 })
 
---// [V3.8 FIX] Equip All Guns (Mobile): keeps every GUN on the character.
---// The "only 1 gun deals damage" bug is fixed by the multi-gun helpers:
---// Kill-Aura / Auto Farm fire EVERY gun's own InflictTarget packet
---// (equipped guns AND backpack guns), not just the held tool.
 LoopToggle(GunTab, "Equip All Guns (Mobile)", "smartphone", "EquipAllMobile",
-    "Auto equip ALL guns from the backpack (for mobile). FIXED: every gun now deals its own damage (multi-gun packets) in Kill-Aura / Auto Farm, not just 1. Toggle OFF auto-unequips ALL tools.", 0.1, function()
+    0.1, function()
         local c = getChar()
         local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
         if not c or not bp then return end
@@ -2078,16 +1737,6 @@ LoopToggle(GunTab, "Equip All Guns (Mobile)", "smartphone", "EquipAllMobile",
         end
     end, unequipAllToolsNotify)
 
---// ==========================================================
---// PART 1/2 DONE — PASTE PART 2/2 RIGHT BELOW THIS LINE
---// DO NOT EXECUTE UNTIL PART 2 IS PASTED!
---// ==========================================================
-
---[[ PART 2/2 : Antis + God Mode + Get Guns + Teleports + Craft + Final ]]
-
---// ==========================================================
---// TAB: ANTIS
---// ==========================================================
 local AntiTab = Window:CreateTab("Antis", "shield")
 
 AntiTab:CreateSection("Protection")
@@ -2096,7 +1745,6 @@ local ownerIds = { [135303445] = true, [984829886] = true }
 local ownerConn = nil
 AntiTab:CreateToggle({
     Name = "Anti-Owner (Auto Kick)", Icon = "shield-alert", Flag = "AntiOwner", Default = false,
-    Tooltip = "Automatically kick you if an owner joins the server",
     Callback = function(v)
         if v then
             for _, p in ipairs(Players:GetPlayers()) do
@@ -2134,7 +1782,6 @@ AntiTab:CreateButton({
 
 AntiTab:CreateButton({
     Name = "Safe Mech O Lantern", Icon = "shield",
-    Tooltip = "Click when the event starts • removes boss kill parts",
     Callback = function()
         for _, obj in ipairs(Workspace:GetChildren()) do
             if obj.Name == "MechGun" then pcall(function() obj:Destroy() end) end
@@ -2153,7 +1800,7 @@ AntiTab:CreateButton({
 })
 
 LoopToggle(AntiTab, "Anti-Mech-Gun", "shield", "AntiMechGun",
-    "Auto destroy MechGun spawns", 0, function()
+    0, function()
         for _, obj in ipairs(Workspace:GetChildren()) do
             if obj.Name == "MechGun" then pcall(function() obj:Destroy() end) end
         end
@@ -2264,17 +1911,9 @@ AntiTab:CreateButton({ Name = "Anti-Void", Icon = "shield",
 AntiTab:CreateButton({ Name = "Anti-AFK", Icon = "clock",
     Callback = function() runExternal("https://raw.githubusercontent.com/evxncodes/mainroblox/main/anti-afk", "Anti-AFK") end })
 
---// ==========================================================
---// TAB: GOD MODE
---// ==========================================================
 local GodTab = Window:CreateTab("God Mode", "shield-check")
 
-GodTab:CreateParagraph({
-    Title = "How It Works",
-    Content = "Toggles keep auto-touching the armor so god mode never expires. Safe if the armor isn't on the map yet.",
-    Icon = "info",
-})
-
+GodTab:CreateSection("Auto Get Armors")
 local ARMORS = {
     { Name = "God Mode Free", Armor = "Blizzard Armor", Flag = "GodFree", Icon = "shield" },
     { Name = "God Mode 10 Minutes", Armor = "Iron Armor - 10 min Playtime", Flag = "God10", Icon = "shield" },
@@ -2289,37 +1928,25 @@ local function armorHead(name)
 end
 
 for _, a in ipairs(ARMORS) do
-    LoopToggle(GodTab, a.Name, a.Icon, a.Flag, "Auto touch " .. a.Armor, 0, function()
+    LoopToggle(GodTab, a.Name, a.Icon, a.Flag, 0, function()
         fireTouch(armorHead(a.Armor))
     end)
 end
 
-LoopToggle(GodTab, "God Mode CRAZY (All Armors)", "crown", "GodCrazy",
-    "Touch ALL armors at once • strongest", 0.01, function()
-        for _, a in ipairs(ARMORS) do
-            fireTouch(armorHead(a.Armor))
-        end
-    end)
-
---// ==========================================================
---// TAB: GET GUNS
---// ==========================================================
 local GetTab = Window:CreateTab("Get Guns", "database")
-
-GetTab:CreateParagraph({ Title = "Information!", Content = "More Bypassed Get Guns Soon", Icon = "info" })
 
 local function touchTarget(path, label)
     local part = findPath(Workspace, table.unpack(path))
     if fireTouch(part) then
-        notify(label .. " ✓", "check-circle")
+        notify(label .. " ✅", "check-circle")
     else
-        notify(label .. " not found (event not active?)", "x-circle")
+        notify(label .. " not found, event not active?", "x-circle")
     end
 end
 
 GetTab:CreateButton({
     Name = "Bypassed Get Ice Bow", Icon = "shield-check",
-    Tooltip = "Don't spam click! Get the gun without a ban",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function()
         task.spawn(function()
             teleport(CFrame.new(624.92657470703, 1142.2391357422, 750.24084472656))
@@ -2342,7 +1969,7 @@ GetTab:CreateButton({
     Name = "Get All Guns In This Tab", Icon = "sparkles",
     RequireConfirm = true,
     ConfirmTitle = "Get All Guns",
-    ConfirmContent = "Grab all instant guns at once (Ice Bow, Lava, HEX, Red Missile, LXW). Continue?",
+    ConfirmContent = "this could get you banned, are you sure?",
     ConfirmCooldown = 3,
     Callback = function()
         local paths = {
@@ -2362,19 +1989,24 @@ GetTab:CreateButton({
 })
 
 GetTab:CreateButton({ Name = "Get Ice Bow (Instant)", Icon = "zap",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "IceZone", "GetIceCrossbow", "Head" }, "Ice Bow") end })
 GetTab:CreateButton({ Name = "Get Lava Gun (Instant)", Icon = "flame",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "LavaZone", "Escape", "Head" }, "Lava Gun") end })
 GetTab:CreateButton({ Name = "Get Hex Spitter (Instant)", Icon = "zap",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "Floor 2", "GetHEXGun", "Head" }, "Hex Spitter") end })
 GetTab:CreateButton({ Name = "Get Red Missile (Instant)", Icon = "target",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "Floor 2", "GetRedMissile", "Head" }, "Red Missile") end })
 GetTab:CreateButton({ Name = "Get LXW (Instant)", Icon = "zap",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "Exit" }, "LXW") end })
 
 GetTab:CreateButton({
     Name = "Get Water Gun OP", Icon = "droplet",
-    Tooltip = "Requires Instant E Button enabled",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function()
         task.spawn(function()
             for _, valveName in ipairs({ "Valve1", "Valve2" }) do
@@ -2396,7 +2028,7 @@ GetTab:CreateButton({
 
 GetTab:CreateButton({
     Name = "Get Fire Sword OP", Icon = "flame",
-    Tooltip = "Requires Instant E Button + Anti Bulls",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function()
         task.spawn(function()
             local button = findPath(Workspace, "Incinerator", "ChallengeButton7", "Button")
@@ -2416,7 +2048,7 @@ GetTab:CreateButton({
 
 GetTab:CreateButton({
     Name = "Get Security Tablet", Icon = "monitor",
-    Tooltip = "Click after the boss dies",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function()
         local obj = Workspace:FindFirstChild("GetSecurityTablet")
         if obj and obj:IsA("BasePart") then
@@ -2429,21 +2061,24 @@ GetTab:CreateButton({
 })
 
 GetTab:CreateButton({ Name = "Get Reapers Scythe", Icon = "zap",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "GetReaperGun" }, "Reapers Scythe") end })
 GetTab:CreateButton({ Name = "Get RGB (Event)", Icon = "sparkles",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "CorruptedZone", "RGB - 9999 Cell", "Head" }, "RGB") end })
 GetTab:CreateButton({ Name = "Get LXD (Event)", Icon = "gem",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "DeadGround", "LXD - 9999 Cell", "Head" }, "LXD") end })
 GetTab:CreateButton({ Name = "Get Corrupted Rifle (Event)", Icon = "zap",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "NightCity", "Exit", "Head" }, "Corrupted Rifle") end })
 GetTab:CreateButton({ Name = "Get ScareCrow Skull (Event)", Icon = "crown",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "GetScarecrowSkull" }, "ScareCrow Skull") end })
 GetTab:CreateButton({ Name = "Get Mecha Gun (Event)", Icon = "cpu",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "CyberLand", "GetMechGun" }, "Mecha Gun") end })
 
---// ==========================================================
---// TAB: TELEPORTS
---// ==========================================================
 local TPTab = Window:CreateTab("Teleports", "map-pin")
 
 local TELEPORTS = {
@@ -2474,9 +2109,6 @@ for _, tp in ipairs(TELEPORTS) do
     })
 end
 
---// ==========================================================
---// TAB: CRAFT GUNS
---// ==========================================================
 local CraftTab = Window:CreateTab("Craft Guns", "hammer")
 
 local CRAFTS = {
@@ -2495,16 +2127,11 @@ local CRAFTS = {
 for _, craft in ipairs(CRAFTS) do
     CraftTab:CreateButton({
         Name = craft.Name, Icon = "hammer",
-        Tooltip = "Requires: " .. craft.Req,
         Callback = function()
             touchTarget({ "CraftingRoom", craft.Part, "Head" }, craft.Name)
         end,
     })
 end
-
---// ==========================================================
---// FINALIZATION
---// ==========================================================
 
 local acRemoved = destroyACParts()
 
@@ -2514,38 +2141,31 @@ pcall(function()
 end)
 
 acMaxToggle:Set(true)
---// [V4.1] supply anti-cheat monitoring ON by default (ban-safe supplies)
 supplyACToggle:Set(true)
 
 if Window._extraCleanups then
     table.insert(Window._extraCleanups, function()
         cfSpeedOn = false
         pcall(function() if cfConn then cfConn:Disconnect() end end)
-        --// Player ESP
         StopLoop("PlayerESPUpdate")
         if playerESPAddedConn then pcall(function() playerESPAddedConn:Disconnect() end) playerESPAddedConn = nil end
         if playerESPRemovingConn then pcall(function() playerESPRemovingConn:Disconnect() end) playerESPRemovingConn = nil end
         for _, plr in ipairs(Players:GetPlayers()) do clearPlayerESP(plr) end
-        --// Mob ESP
         StopLoop("MobESPUpdate")
         if mobESPConn then pcall(function() mobESPConn:Disconnect() end) mobESPConn = nil end
         for model in pairs(mobESPObjects) do removeMobESP(model) end
-        --// Auto Supply
         if autoSupplyConn then pcall(function() autoSupplyConn:Disconnect() end) autoSupplyConn = nil end
         autoSupplyQueue = {}
-        --// AC hooks
         StopLoop("BypassACMax")
         unhookAC()
     end)
 end
 
---// [V3.4] cleanup for the new features
 if Window._extraCleanups then
     table.insert(Window._extraCleanups, function()
         disconnectSafeRespawn()
         StopLoop("EventPanelTick")
         StopLoop("SupplyPanelTick")
-        --// [V4.1] supply anti-cheat monitor + instant event-close hook
         StopLoop("SupplyACDelete")
         if epChildRemovedConn then pcall(function() epChildRemovedConn:Disconnect() end) epChildRemovedConn = nil end
         if noclipConn then pcall(function() noclipConn:Disconnect() end) noclipConn = nil end
@@ -2559,7 +2179,6 @@ MainTab:Activate()
 
 Library:Notify("Script loaded " .. acRemoved .. " AC decoys destroyed", 5, "Ro-netrium", "check-circle")
 
--- Instant Click Activeted
 for i,v in pairs(game:GetService("Workspace"):GetDescendants()) do
         if v:IsA("ProximityPrompt") then
                 v["HoldDuration"] = 0
@@ -2571,6 +2190,5 @@ game:GetService("ProximityPromptService").PromptButtonHoldBegan:Connect(function
     v["HoldDuration"] = 0
 end)
 
--- Bypass Anti-Cheat
 loadstring(game:HttpGet("https://raw.githubusercontent.com/c00lhaxOFFICAL/GrayScriptsAntiCheatRemoverV2LITE/refs/heads/main/GrayGrayGray"))()
 loadstring(game:HttpGet("https://raw.githubusercontent.com/NXC9UVXK/fJoKiecq-LOCALRNET/refs/heads/main/6APa5xBs-51safe.lua"))()
