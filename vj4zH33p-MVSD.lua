@@ -36,7 +36,7 @@ local Window = Library:CreateWindow({
     Title = "Ro-Netrium", Subtitle = "Created By Zaycapcay & Exterminate0",
     Tags = {
         { Text = "MVSD",     Icon = "gamepad-2", Color = Color3.fromRGB(255,204,0),  TextColor = Color3.new(0,0,0) },
-        { Text = "RNET-A25 (Max)", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
+        { Text = "RNET-A26 (Max)", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
     },
     QuickBar = true, NetStatsBar = true, ServerPanel = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
     ConfirmTitle = "Ro-Netrium", ConfirmSubtitle = "Close Ro-Netrium? Unsaved changes will be lost.",
@@ -93,6 +93,8 @@ local S = {
     KillMaxDist = 0,
     KnifeReachAssist = false,
     KnifeReachCooldown = 0.35,
+    ThrowKnifeEnabled = false, ThrowKnifeDistance = 0, ThrowKnifeCooldown = 2,   -- Throw Knife: distance 0 = unlimited
+    ThrowKnifeWallCheck = true,   -- V26: WallCheck toggle for Throw Knife (true = only clear line of sight)
 
     ESPEnabled = false, ESPNames = true, ESPDistance = true,
     ESPTeam = true,                   -- NEW: show teammates (blue)
@@ -304,7 +306,10 @@ task.spawn(function()
         task.wait(AutoEquipGun.Interval)
         if Library._destroyed then return end
         if AutoEquipGun.Enabled and not AutoEquipKnife.Enabled then
-            local knifeBusy = S.KillComboEnabled
+            -- V26: Throw Knife no longer swaps weapons (the knife must be held),
+            -- but Auto Equip Gun still pauses while it is ON so you can freely
+            -- switch gun <-> knife by hand.
+            local knifeBusy = S.KillComboEnabled or S.ThrowKnifeEnabled
             if not knifeBusy and not heldGun() then
                 pcall(equip, "gun")
             end
@@ -900,6 +905,62 @@ task.spawn(function()
     end
 end)
 
+-- // [5c] THROW KNIFE (Rivo Hub port: ONLY "Enable Throw Knife" +
+-- "Distance" + "Throw Cooldown" were taken - nothing else from Rivo Hub).
+-- FIX V26 (1): the knife must now be HELD for the throw to fire - the
+-- script NEVER swaps your weapon anymore. Hold a gun = nothing happens
+-- (you keep your gun), hold the knife = auto throw at the NEAREST enemy.
+-- FIX V26 (2): WALLCHECK is now a TOGGLE - ON = only enemies with a CLEAR
+-- line of sight, OFF = the nearest enemy is thrown at THROUGH walls too.
+-- Distance stays UNLIMITED (0). Still yields while the Kill All Combo /
+-- Gun Target / Reach Assist own the weapon swap.
+local throwKnifeLast = 0
+task.spawn(function()
+    while true do
+        task.wait(0.1)
+        if Library._destroyed then return end
+        if S.ThrowKnifeEnabled and not S.KillComboEnabled
+            and not (S.GunTargetEnabled and S.GunTargetName ~= "None")
+            and not comboKnifeBusy and not reachBusy then
+            if os.clock() - throwKnifeLast >= (S.ThrowKnifeCooldown or 2) then
+                local myRoot = getRoot()
+                if myRoot then
+                    -- 0 = unlimited: no distance cap (wallcheck is now a toggle, V26)
+                    local maxDist = (S.ThrowKnifeDistance and S.ThrowKnifeDistance > 0)
+                        and S.ThrowKnifeDistance or math.huge
+                    local bestPart, bestPos, bestDist
+                    for _, plr in ipairs(Players:GetPlayers()) do
+                        local ok, rt, hum = isInMyMatch(plr)
+                        if ok and rt and rt.Parent and hum and hum.Health > 0 then
+                            local d = (rt.Position - myRoot.Position).Magnitude
+                            if d <= maxDist and (not bestDist or d < bestDist) then
+                                -- V26 WALLCHECK TOGGLE: ON = only an enemy nothing
+                                -- blocks counts, OFF = nearest enemy even behind a wall
+                                if S.ThrowKnifeWallCheck then
+                                    local part, pos = visiblePart(plr)
+                                    if part then bestPart, bestPos, bestDist = part, pos, d end
+                                else
+                                    bestPart, bestPos, bestDist = rt, rt.Position, d
+                                end
+                            end
+                        end
+                    end
+                    if bestPart then
+                        -- FIX V26: NO AUTO EQUIP - the knife must be HELD by you.
+                        -- Holding a gun no longer force-swaps to the knife; the
+                        -- throw only fires while the knife is in your hand, so
+                        -- you can switch weapons whenever you want.
+                        local tool = heldKnife()
+                        if tool then
+                            pcall(knifeThrowSequence, tool, bestPart, bestPos)
+                            throwKnifeLast = os.clock()
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
 
 -- === CORE EXPORTS (cross-section API) ===
 RN.nearPad = nearPad
@@ -2665,6 +2726,24 @@ Main:CreateSlider({Name = "Reach Assist Cooldown", Icon = "timer", Min = 0.2, Ma
 Main:CreateToggle({Name = "Allow Same Team", Icon = "users", Flag = "MVSD_KillAnyTeam", Default = false,
     Callback = function(v) S.KillAnyTeam = v end})
 
+Main:CreateSection("Throw Knife (Auto - Hold The Knife)")
+Main:CreateToggle({Name = "Enable Throw Knife", Icon = "sword", Flag = "MVSD_ThrowKnife", Default = false,
+    Callback = function(v)
+        S.ThrowKnifeEnabled = v
+        Library:Notify(v and "Throw Knife ON - HOLD the knife to auto throw (no weapon swapping)." or "Throw Knife OFF.", 3, "Throw Knife", "sword")
+    end})
+Main:CreateToggle({Name = "Throw Knife WallCheck", Icon = "eye", Flag = "MVSD_ThrowKnifeWall", Default = true,
+    Callback = function(v)
+        S.ThrowKnifeWallCheck = v
+        Library:Notify(v and "Throw WallCheck ON - only enemies in clear line of sight." or "Throw WallCheck OFF - throws through walls too.", 3, "Throw Knife", "eye")
+    end})
+Main:CreateSlider({Name = "Throw Knife Distance (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 3000, Default = 0, Step = 10, Flag = "MVSD_ThrowKnifeDist",
+    Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
+    Callback = function(v) S.ThrowKnifeDistance = v end})
+Main:CreateSlider({Name = "Throw Cooldown", Icon = "timer", Min = 0.5, Max = 10, Default = 2, Step = 0.05, Flag = "MVSD_ThrowKnifeCD",
+    Format = function(v) return string.format("%.2fs", v) end,
+    Callback = function(v) S.ThrowKnifeCooldown = v end})
+
 -- Player Tab
 local Player = Window:CreateTab("Player", "user")
 Player:CreateSection("Movement")
@@ -3017,6 +3096,7 @@ if Window._extraCleanups then
         RN.stopAllFarm()
         S.KillComboEnabled = false
         S.KnifeReachAssist = false
+        S.ThrowKnifeEnabled = false
         RN.ESP.Enabled = false
         RN.AutoEquipGun.Enabled = false
         RN.AutoEquipKnife.Enabled = false
