@@ -308,12 +308,42 @@ MainTab:CreateButton({
 
 MainTab:CreateSection("Anti-Cheat Bypass")
 
+-- Wrong Portal (MazeWorld) event paths: these objects only exist while the
+-- event is live (Dark tentacle zone + Hunter inside the maze). If none of
+-- them is present it is NOT the Wrong Portal event.
+local WRONG_PORTAL_PATHS = {
+    { "Dark", "TentacleRoot" },
+    { "Dark", "HumanoidRootPart" },
+    { "MazeWorld", "Hunter", "HumanoidRootPart" },
+}
+
+local function wrongPortalOpen()
+    for _, path in ipairs(WRONG_PORTAL_PATHS) do
+        local cur = Workspace
+        for _, name in ipairs(path) do
+            cur = cur:FindFirstChild(name)
+            if not cur then break end
+        end
+        if cur then return true end
+    end
+    return false
+end
+
 local AC_CHILD_NAMES = { CheckUnlock = true, Maze = true, Save = true }
 local acMaxChildConn, acMaxCharConn = nil, nil
 
+-- while the Wrong Portal event is live the "Maze" child must stay on the
+-- character: it is the legit portal-entry flag. Bypass AC Max turns on
+-- instantly at script start and stripping "Maze" is what made the Dual LX3
+-- pad count as grabbed without entering the portal (ban) + pad disappears
+local function shouldStripACChild(name)
+    if name == "Maze" and wrongPortalOpen() then return false end
+    return AC_CHILD_NAMES[name] == true
+end
+
 local function stripACChildren(char)
     for _, child in ipairs(char:GetChildren()) do
-        if AC_CHILD_NAMES[child.Name] then
+        if shouldStripACChild(child.Name) then
             pcall(function() child:Destroy() end)
         end
     end
@@ -323,7 +353,7 @@ local function hookCharacterAC(char)
     if acMaxChildConn then acMaxChildConn:Disconnect() acMaxChildConn = nil end
     stripACChildren(char)
     acMaxChildConn = char.ChildAdded:Connect(function(child)
-        if AC_CHILD_NAMES[child.Name] then
+        if shouldStripACChild(child.Name) then
             pcall(function() child:Destroy() end)
         end
     end)
@@ -490,7 +520,7 @@ local EVENT_CYCLE = {
     { name = "NightCity",        kind = "Portal",      gun = "Corrupted Rifle",   markers = { { nil, "NightCity" } } },
     { name = "AllDoorsOpen",     kind = "RandomEvent", gun = "-",                 markers = { { "RandomEvent", "AllDoorsOpen" } } },
     { name = "CyberLand",        kind = "Portal",      gun = "Mech O' Matic",     markers = { { nil, "CyberLand" } } },
-    { name = "MazeWorld",        kind = "Portal",      gun = "Dual LX3",          markers = { { "MazeWorld", "Baseplate" } } },
+    { name = "MazeWorld",        kind = "Portal",      gun = "Dual LX3",          markers = WRONG_PORTAL_PATHS },
     { name = "Cultist",          kind = "RandomEvent", gun = "-",                 markers = { { "Cultist", "HumanoidRootPart" } } },
     { name = "CorruptedZone",    kind = "Portal",      gun = "RGB",               markers = { { nil, "CorruptedZone" } } },
 }
@@ -508,7 +538,16 @@ local function epMarkerPresent(slot)
     for _, m in ipairs(slot.markers) do
         local container = Workspace
         if m[1] then container = Workspace:FindFirstChild(m[1]) end
-        if container and container:FindFirstChild(m[2]) then return true end
+        if container then
+            local child = container:FindFirstChild(m[2])
+            if child then
+                if m[3] then
+                    if child:FindFirstChild(m[3]) then return true end
+                else
+                    return true
+                end
+            end
+        end
     end
     return false
 end
@@ -631,7 +670,7 @@ end
 local eventPara = MainTab:CreateParagraph({
     Title = "Event Monitor (Live)",
     Icon = "timer",
-    Content = "Scanning portal/event markers...",
+    Content = "Scanning portal / event markers...",
 })
 
 local function epUpdate()
@@ -692,6 +731,54 @@ if Library.Flags == nil or Library.Flags.EventPanel == nil or Library.Flags.Even
     StartLoop("EventPanelTick", 1, epUpdate)
     pcall(epUpdate)
 end
+
+--// Wrong Portal / Dual LX3 gun pad guard
+-- the Dual LX3 pad is a ban trap while the portal is closed (grabbing it
+-- without entering the portal = anti-cheat ban), so every LX3 pad/giver is
+-- removed from the world on script start and while the event is closed,
+-- and restored only while the Wrong Portal event is live:
+-- portal open -> Dual LX3 obtainable / portal gone -> unobtainable
+local lx3HiddenPads = {}
+
+local function lx3IsPadObject(obj)
+    if obj:IsA("Tool") then return false end
+    if not (obj:IsA("BasePart") or obj:IsA("Model")) then return false end
+    return string.find(obj.Name:lower(), "lx3", 1, true) ~= nil
+end
+
+local function lx3PadTouchPart(obj)
+    if obj:IsA("BasePart") then return obj end
+    return obj:FindFirstChild("Head") or obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+end
+
+local function findLX3PadObjects()
+    local found = {}
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if lx3IsPadObject(d) then
+            found[#found + 1] = d
+        end
+    end
+    return found
+end
+
+local function lx3GuardTick()
+    if wrongPortalOpen() then
+        for i = #lx3HiddenPads, 1, -1 do
+            local entry = lx3HiddenPads[i]
+            pcall(function()
+                if entry.obj.Parent == nil then entry.obj.Parent = entry.parent end
+            end)
+            table.remove(lx3HiddenPads, i)
+        end
+    else
+        for _, obj in ipairs(findLX3PadObjects()) do
+            lx3HiddenPads[#lx3HiddenPads + 1] = { obj = obj, parent = obj.Parent }
+            pcall(function() obj.Parent = nil end)
+        end
+    end
+end
+
+StartLoop("LX3PadGuard", 1, lx3GuardTick)
 
 MainTab:CreateSection("Supply Detector")
 local SUPPLY_NAMES = { "SupplyCrate", "SupplyBall" }
@@ -884,7 +971,7 @@ local function supplyACPass()
     end
 end
 
-local supplyACToggle = LoopToggle(MainTab, "Auto Bypass (Supply)", "shield-alert", "SupplyACDelete",
+local supplyACToggle = LoopToggle(MainTab, "Auto Delete/Destroy Supply Anti-Cheat (Monitoring)", "shield-alert", "SupplyACDelete",
     0.25, supplyACPass)
 
 MainTab:CreateSlider({
@@ -1095,7 +1182,7 @@ local flyToggle = MiscTab:CreateToggle({
         flyOn = v
         if v then
             pcall(function() Library.Movement:SetWalkSpeedActive(false) end)
-            notify("Fly on", "check-circle")
+            notify("Fly ON (WASD, Space up, Shift down)", "check-circle")
         else
             notify("Fly OFF", "info")
         end
@@ -1642,7 +1729,7 @@ GunTab:CreateKeybind({
     end,
 })
 
-GunTab:CreateSection("Gun Modifications")
+GunTab:CreateSection("Gun Modifications (Dropdown Only)")
 
 local MODS = {
     { Name = "INF AMMO", Apply = function(g) g.AmmoPerClip = math.huge end },
@@ -1658,7 +1745,7 @@ local MODS = {
 
 local selectedMods = {}
 GunTab:CreateMultiDropdown({
-    Name = "Select Gun Mods", Icon = "layers", Flag = "GunModsSelected",
+    Name = "Select Mods (Combo)", Icon = "layers", Flag = "GunModsSelected",
     Options = (function()
         local t = {}
         for _, m in ipairs(MODS) do table.insert(t, m.Name) end
@@ -1913,7 +2000,6 @@ AntiTab:CreateButton({ Name = "Anti-AFK", Icon = "clock",
 
 local GodTab = Window:CreateTab("God Mode", "shield-check")
 
-GodTab:CreateSection("Auto Get Armors")
 local ARMORS = {
     { Name = "God Mode Free", Armor = "Blizzard Armor", Flag = "GodFree", Icon = "shield" },
     { Name = "God Mode 10 Minutes", Armor = "Iron Armor - 10 min Playtime", Flag = "God10", Icon = "shield" },
@@ -1938,9 +2024,9 @@ local GetTab = Window:CreateTab("Get Guns", "database")
 local function touchTarget(path, label)
     local part = findPath(Workspace, table.unpack(path))
     if fireTouch(part) then
-        notify(label .. " ✅", "check-circle")
+        notify(label .. " ✓", "check-circle")
     else
-        notify(label .. " not found, event not active?", "x-circle")
+        notify(label .. " not found (event not active?)", "x-circle")
     end
 end
 
@@ -2079,6 +2165,39 @@ GetTab:CreateButton({ Name = "Get Mecha Gun (Event)", Icon = "cpu",
     RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
     Callback = function() touchTarget({ "CyberLand", "GetMechGun" }, "Mecha Gun") end })
 
+GetTab:CreateButton({
+    Name = "Get Dual LX3 (Event)", Icon = "zap",
+    RequireConfirm = true, ConfirmContent = "this could get you banned, are you sure?",
+    Callback = function()
+        if not wrongPortalOpen() then
+            notify("Wrong Portal is closed - Dual LX3 can not be obtained", "x-circle")
+            return
+        end
+        task.spawn(function()
+            -- enter the Wrong Portal first: grabbing the pad without
+            -- entering the portal is what triggers the anti-cheat ban
+            teleport(CFrame.new(246.69, 1099.08, 1813.13))
+            task.wait(1.3)
+            local n = 0
+            for _, obj in ipairs(findLX3PadObjects()) do
+                if obj.Parent then
+                    local part = lx3PadTouchPart(obj)
+                    if part then
+                        teleport(CFrame.new(part.Position + Vector3.new(0, 3, 0)))
+                        task.wait(0.3)
+                        if fireTouch(part) then n += 1 end
+                    end
+                end
+            end
+            if n > 0 then
+                notify("Dual LX3 obtained (bypassed)", "check-circle")
+            else
+                notify("Dual LX3 pad not found in the maze", "x-circle")
+            end
+        end)
+    end,
+})
+
 local TPTab = Window:CreateTab("Teleports", "map-pin")
 
 local TELEPORTS = {
@@ -2167,6 +2286,7 @@ if Window._extraCleanups then
         StopLoop("EventPanelTick")
         StopLoop("SupplyPanelTick")
         StopLoop("SupplyACDelete")
+        StopLoop("LX3PadGuard")
         if epChildRemovedConn then pcall(function() epChildRemovedConn:Disconnect() end) epChildRemovedConn = nil end
         if noclipConn then pcall(function() noclipConn:Disconnect() end) noclipConn = nil end
         if infJumpConn then pcall(function() infJumpConn:Disconnect() end) infJumpConn = nil end
