@@ -288,7 +288,7 @@ local MAIN_SCRIPT_OPTIONS = {
     "🔥 Power Incremental",
     "🥚 Steal an Egg",
     "🚀 Untitled Upgrade Tree",
-    "🎃 The Hollow: Roblox",
+    "🎃 Survival Area 51",
     "🔫 Murderer Vs Shiriff Duels",
 }
 
@@ -301,8 +301,8 @@ local MAIN_SCRIPT_URLS = {
     ["🔥 Power Incremental"] = "https://raw.githubusercontent.com/IOERHUB/Power-Incremental/refs/heads/main/Working",
     ["🥚 Steal an Egg"] = "https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/sAcfzDLt-Steal%20An%20Egg.lua",
     ["🚀 Untitled Upgrade Tree"] = "https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/XoDBQiPs-Untitled%20Upg%20Tree",
-    ["🎃 The Hollow: Roblox"] = "https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/The%20Hollow%3A%20Roblox.lua",
-    ["🔫 Murderer Vs Shiriff Duels"] = "https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/eyPSrASq-MVSD.lua",
+    ["🎃 Survival Area 51"] = "https://raw.githubusercontent.com/NXC9UVXK/T6PiXcaE-MAINRNET/refs/heads/main/uQ3gXqhH-Area%2051.lua",
+    ["🔫 Murderer Vs Sheriff Duels"] = "https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/eyPSrASq-MVSD.lua",
 }
 
 local selectedMainScript = "None"
