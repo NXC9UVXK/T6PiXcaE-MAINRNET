@@ -1,6 +1,6 @@
 --[[
     ============================================================
-    Powered by: Zaycapcay & Exterminate0
+    Powered by: Ro-Netrium & Zeutron Team
     ============================================================
 ]]
 
@@ -36,7 +36,7 @@ local Window = Library:CreateWindow({
     Title = "Ro-Netrium", Subtitle = "Created By Zaycapcay & Exterminate0",
     Tags = {
         { Text = "MVSD",     Icon = "gamepad-2", Color = Color3.fromRGB(255,204,0),  TextColor = Color3.new(0,0,0) },
-        { Text = "RNET-A26 (Max)", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
+        { Text = "RNET-A25 (Max)", Icon = "flame",     Color = Color3.fromRGB(255,70,90),  TextColor = Color3.new(1,1,1) },
     },
     QuickBar = true, NetStatsBar = true, ServerPanel = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
     ConfirmTitle = "Ro-Netrium", ConfirmSubtitle = "Close Ro-Netrium? Unsaved changes will be lost.",
@@ -81,7 +81,7 @@ local S = {
 
     KillComboEnabled = false,
     KillGunDelay = 0.01, KillKnifeDelay = 0.02,   -- combo: gun pace floor / knife re-arm gap (V24: faster rounds)
-    KillComboKnifeAmount = 2,                     -- knife throws per combo round (slider 2-5)
+    KillComboKnifeAmount = 2,                     -- knife throws per combo round (slider 1-5; 1x = V27 fast swap)
     GunTargetEnabled = false, GunTargetName = "None", -- Kill All Gun Target: ONLY the dropdown player is shot
 
     -- SMART RATE: packet rhythm follows the weapon's real cooldown
@@ -95,6 +95,8 @@ local S = {
     KnifeReachCooldown = 0.35,
     ThrowKnifeEnabled = false, ThrowKnifeDistance = 0, ThrowKnifeCooldown = 2,   -- Throw Knife: distance 0 = unlimited
     ThrowKnifeWallCheck = true,   -- V26: WallCheck toggle for Throw Knife (true = only clear line of sight)
+    ThrowSpeedModEnabled = false, -- V27: Mono Hub port - modification master switch for Throw Speed
+    ThrowSpeedValue = 1000,       -- V27: Mono Hub port - custom knife ThrowSpeed (500-9999, slider)
 
     ESPEnabled = false, ESPNames = true, ESPDistance = true,
     ESPTeam = true,                   -- NEW: show teammates (blue)
@@ -111,6 +113,35 @@ local S = {
     PadMonitorVisible = true,
     PadMonitorInterval = 1.0,
 }
+
+-- // [2a] ROUND STATE (V27): preparation vs live round.
+-- StartRoundCountdown signal is seen (no wasted shots in the 5s prep)
+local RoundState = { Live = false }
+RN.RoundState = RoundState
+do
+    local startEv = Remotes and Remotes:FindFirstChild("StartRoundCountdown")
+    if startEv then
+        trackConn(startEv.OnClientEvent:Connect(function()
+            if not RoundState.Live then
+                RoundState.Live = true
+                if S.KillComboEnabled or S.GunTargetEnabled then
+                    Library:Notify("Round Start, Kill player Unlocked!", 3, "Round", "play")
+                end
+            end
+        end))
+    end
+    local interEv = Remotes and Remotes:FindFirstChild("OnRoundIntermissionStarted")
+    if interEv then
+        trackConn(interEv.OnClientEvent:Connect(function()
+            if RoundState.Live then
+                RoundState.Live = false
+                if S.KillComboEnabled or S.GunTargetEnabled then
+                    Library:Notify("Auto hold gun during Preparation, kill player locked!", 3, "Round", "pause")
+                end
+            end
+        end))
+    end
+end
 
 -- // [2b] SHARED PANEL COLORS (used by Pad Monitor)
 local PAD_GREEN  = Color3.fromRGB(46, 230, 110)
@@ -566,9 +597,10 @@ end
 
 -- // [5b-0] KILL ALL GUN TARGET (dropdown player, auto-shoot method)
 -- Fires ONLY at the player picked in the dropdown - nobody else is ever
--- shot. NO WALL CHECK (shoots through walls) and NO AUTO EQUIP: hold your
--- gun yourself, the moment it is held it fires instantly (no preparation
--- phase). FIX V25: TAKES PRIORITY
+-- shot. NO WALL CHECK (shoots through walls). V27 ROUND GATING: during
+-- preparation (OnRoundIntermissionStarted) it only auto-equips the gun
+-- and HOLDS FIRE; the moment StartRoundCountdown fires it starts shooting
+-- the selected player. FIX V25: TAKES PRIORITY
 -- over the Kill All Combo - while a target is selected the combo idles
 -- (previously, having the combo ON made Gun Target stay completely silent).
 local gunTargetNext = 0
@@ -579,39 +611,47 @@ task.spawn(function()
         if S.GunTargetEnabled then
             local now = tick()
             if now >= gunTargetNext then
-                local tool = heldGun() -- NO auto equip: the gun must be held manually
-                if not tool then
-                    gunTargetNext = now + 0.1 -- waiting for the user to hold a gun
+                if not RoundState.Live then
+                    -- V27: PREPARATION (intermission) - enemies cannot be
+                    -- killed yet, so HOLD FIRE: just auto-equip the gun and
+                    -- wait for the StartRoundCountdown signal to go live.
+                    if not heldGun() then pcall(equip, "gun") end
+                    gunTargetNext = now + 0.25
                 else
-                    -- resolve the dropdown pick (name -> Player)
-                    local plr = (S.GunTargetName and S.GunTargetName ~= "None")
-                        and Players:FindFirstChild(S.GunTargetName) or nil
-                    -- FIX V25: the pick is EXPLICIT - team / distance / lobby
-                    -- filters never block it (teammates can be picked too);
-                    -- only a dead or missing character stops the shooting
-                    local char = plr and plr.Character
-                    local hum = char and char:FindFirstChildOfClass("Humanoid")
-                    local rt = char and char:FindFirstChild("HumanoidRootPart")
-                    if rt and rt.Parent and hum and hum.Health > 0 then
-                        -- FIX V25: Smart Rate gate - never fire inside the
-                        -- gun's real cooldown window (early packets drop)
-                        local cd = getGunCooldown(tool) + (S.KillGunMargin or 0.02)
-                        if os.clock() - gunLastShot < cd then
-                            gunTargetNext = tick() + 0.05
-                        else
-                            -- NO WALL CHECK: straight at the selected player only
-                            setInternalFire(true)
-                            local sent = killGunShootAt(rt, rt.Position)
-                            setInternalFire(false)
-                            if sent then
-                                gunTargetNext = tick() + math.max(S.AutoShootCooldown or 0.1, cd)
-                            else
-                                gunTargetNext = tick() + 0.1
-                            end
-                        end
+                    local tool = heldGun() -- held since preparation: fire the moment the round is live
+                    if not tool then
+                        gunTargetNext = now + 0.1 -- waiting for the user to hold a gun
                     else
-                        -- not selected / dead / left / invalid: shoot NOBODY else
-                        gunTargetNext = now + 0.15
+                        -- resolve the dropdown pick (name -> Player)
+                        local plr = (S.GunTargetName and S.GunTargetName ~= "None")
+                            and Players:FindFirstChild(S.GunTargetName) or nil
+                        -- FIX V25: the pick is EXPLICIT - team / distance / lobby
+                        -- filters never block it (teammates can be picked too);
+                        -- only a dead or missing character stops the shooting
+                        local char = plr and plr.Character
+                        local hum = char and char:FindFirstChildOfClass("Humanoid")
+                        local rt = char and char:FindFirstChild("HumanoidRootPart")
+                        if rt and rt.Parent and hum and hum.Health > 0 then
+                            -- FIX V25: Smart Rate gate - never fire inside the
+                            -- gun's real cooldown window (early packets drop)
+                            local cd = getGunCooldown(tool) + (S.KillGunMargin or 0.02)
+                            if os.clock() - gunLastShot < cd then
+                                gunTargetNext = tick() + 0.05
+                            else
+                                -- NO WALL CHECK: straight at the selected player only
+                                setInternalFire(true)
+                                local sent = killGunShootAt(rt, rt.Position)
+                                setInternalFire(false)
+                                if sent then
+                                    gunTargetNext = tick() + math.max(S.AutoShootCooldown or 0.1, cd)
+                                else
+                                    gunTargetNext = tick() + 0.1
+                                end
+                            end
+                        else
+                            -- not selected / dead / left / invalid: shoot NOBODY else
+                            gunTargetNext = now + 0.15
+                        end
                     end
                 end
             end
@@ -645,8 +685,14 @@ local function killGunShotAtNearest()
     return sent
 end
 
--- Real ThrowSpeed attribute of the knife (fallback 120 studs/s)
+-- Real ThrowSpeed attribute of the knife (fallback 120 studs/s).
+-- V27 THROW SPEED MODIFICATION (Mono Hub port): with the modification
+-- toggle ON the slider value (500-9999) replaces the game's real speed,
+-- so the flight time shrinks and 1x-throw combos snap back to the gun.
 local function getKnifeSpeed(tool)
+    if S.ThrowSpeedModEnabled then
+        return math.clamp(tonumber(S.ThrowSpeedValue) or 1000, 500, 9999)
+    end
     local sp = 120
     pcall(function()
         local v = tool and tool:GetAttribute("ThrowSpeed")
@@ -654,6 +700,44 @@ local function getKnifeSpeed(tool)
     end)
     return sp
 end
+
+-- // [5a-2] THROW SPEED OVERRIDE LOOP (Mono Hub port: ONLY "Custom Knife"
+-- + "Throw Speed" were taken - nothing else from Mono Hub).
+-- The toggle is the master switch: OFF = the slider does nothing and the
+-- game's real knife speed is kept (and restored); ON = every knife Tool's
+-- ThrowSpeed attribute is overridden with the slider value (exactly how
+-- Mono Hub does it) + getKnifeSpeed uses it for the combo flight time.
+local origThrowSpeed = {}
+RN.origThrowSpeed = origThrowSpeed
+task.spawn(function()
+    while true do
+        task.wait(0.2)
+        if Library._destroyed then return end
+        local char = LocalPlayer.Character
+        if char then
+            for _, t in ipairs(char:GetChildren()) do
+                if t:IsA("Tool") then
+                    local cur = t:GetAttribute("ThrowSpeed")
+                    if cur ~= nil then -- only knife-like tools carry ThrowSpeed
+                        if S.ThrowSpeedModEnabled then
+                            if origThrowSpeed[t] == nil then origThrowSpeed[t] = cur end
+                            local val = math.clamp(tonumber(S.ThrowSpeedValue) or 1000, 500, 9999)
+                            if cur ~= val then pcall(function() t:SetAttribute("ThrowSpeed", val) end) end
+                        elseif origThrowSpeed[t] ~= nil then
+                            -- toggle turned OFF: restore the game's real speed
+                            pcall(function() t:SetAttribute("ThrowSpeed", origThrowSpeed[t]) end)
+                            origThrowSpeed[t] = nil
+                        end
+                    end
+                end
+            end
+        end
+        -- forget tools that left the character (keeps the map tiny)
+        for t in pairs(origThrowSpeed) do
+            if not t.Parent then origThrowSpeed[t] = nil end
+        end
+    end
+end)
 
 -- One REAL knife throw: ThrowStart(origin, direction) -> flight time -> ThrowHit(part, pos).
 local function knifeThrowSequence(tool, part, pos)
@@ -688,7 +772,7 @@ end
 
 -- KILL ALL COMBO V3 loop: ONE toggle runs a ROUND-BASED multi-target kill -
 -- GUN: one paced shot at the FIRST (nearest) enemy -> KNIFE: Throw Knife
--- Amount (2-5) real throws, ONE throw per OTHER enemy (round-robin, so a
+-- Amount (1-5) real throws, ONE throw per OTHER enemy (round-robin, so a
 -- 4v4 is exactly: gun kill -> knife -> knife -> gun kill ...) -> back to
 -- the GUN on the NEXT alive enemy -> repeat until ALL enemies are dead.
 -- The target list is REBUILT before every shot / every throw: an enemy who
@@ -716,10 +800,11 @@ killTargetList = function()
     return out
 end
 
--- knife throws per round = Throw Knife Amount slider, clamped 2-5
+-- knife throws per round = Throw Knife Amount slider, clamped 1-5
+-- (V27: 1x throw = FAST SWAP mode - instant gun <-> knife switching)
 local function comboThrowCount()
     local v = tonumber(S.KillComboKnifeAmount) or 2
-    return math.clamp(math.floor(v + 0.5), 2, 5)
+    return math.clamp(math.floor(v + 0.5), 1, 5)
 end
 
 -- ONE paced gun shot: waits out the gun's real cooldown, then fires at the
@@ -784,40 +869,58 @@ task.spawn(function()
         -- while a dropdown target is armed
         local gunTargetArmed = S.GunTargetEnabled and S.GunTargetName ~= "None"
         if S.KillComboEnabled and not reachBusy and not gunTargetArmed then
-            local list = killTargetList()
-            if #list == 0 then
-                task.wait(0.2) -- all enemies dead / no enemies: keep scanning
+            if not RoundState.Live then
+                -- V27: PREPARATION (intermission) - enemies cannot be killed
+                -- yet, so the combo HOLDS FIRE and just auto-equips the gun
+                -- (ready stance) until StartRoundCountdown goes live.
+                pcall(equip, "gun")
+                task.wait(0.25)
             else
-                -- PHASE 1: GUN - kill the FIRST (nearest) enemy
-                local gunPart = nil
-                local gtool = equip("gun")
-                if gtool then
-                    task.wait(0.02) -- fast switch: let a fresh equip replicate before firing
-                    gunPart = comboGunKill(gtool, list[1])
+                local list = killTargetList()
+                if #list == 0 then
+                    task.wait(0.2) -- all enemies dead / no enemies: keep scanning
                 else
-                    task.wait(0.15) -- no gun available - knife phase still runs
-                end
-                -- PHASE 2: KNIFE xN - ONE throw per OTHER enemy (Throw Knife Amount 2-5)
-                if S.KillComboEnabled and not reachBusy then
-                    local ktool = equip("knife")
-                    if ktool then
-                        comboKnifeBusy = true
-                        local hitParts = {}
-                        for _ = 1, comboThrowCount() do
-                            if Library._destroyed or not S.KillComboEnabled or reachBusy then break end
-                            local t = comboKnifeTarget(gunPart, hitParts)
-                            if not t then break end -- every enemy is already dead
-                            hitParts[t.part] = true
-                            comboKnifeThrow(ktool, t)
-                        end
-                        comboKnifeBusy = false
+                    -- V27 FAST SWAP: 1x throw = instant weapon switching
+                    -- (tiny re-arm gap), 2-5x throws = normal pace.
+                    local fastSwap = (comboThrowCount() == 1)
+                    -- PHASE 1: GUN - kill the FIRST (nearest) enemy
+                    local gunPart = nil
+                    local gtool = equip("gun")
+                    if gtool then
+                        task.wait(0.02) -- fast switch: let a fresh equip replicate before firing
+                        gunPart = comboGunKill(gtool, list[1])
                     else
-                        task.wait(0.15) -- no knife available
+                        task.wait(0.15) -- no gun available - knife phase still runs
+                    end
+                    -- PHASE 2: KNIFE xN - ONE throw per OTHER enemy (Throw Knife Amount 1-5)
+                    if S.KillComboEnabled and not reachBusy then
+                        local ktool = equip("knife")
+                        if ktool then
+                            comboKnifeBusy = true
+                            local hitParts = {}
+                            for _ = 1, comboThrowCount() do
+                                if Library._destroyed or not S.KillComboEnabled or reachBusy then break end
+                                local t = comboKnifeTarget(gunPart, hitParts)
+                                if not t then break end -- every enemy is already dead
+                                hitParts[t.part] = true
+                                comboKnifeThrow(ktool, t)
+                            end
+                            comboKnifeBusy = false
+                        else
+                            task.wait(0.15) -- no knife available
+                        end
+                    end
+                    -- re-arm gap (Kill Knife Delay slider) + tiny human jitter,
+                    -- then the loop switches back to the gun: gun -> knife xN -> gun ...
+                    -- V27 FAST SWAP: with ONE throw the gap shrinks to a quarter
+                    -- (0.02 -> 0.005s) so gun -> knife -> gun feels instant;
+                    -- 2-5x throws keep the normal Kill Knife Delay pace.
+                    if fastSwap then
+                        task.wait(math.max(0.005, (S.KillKnifeDelay or 0.02) * 0.25) + math.random() * 0.008)
+                    else
+                        task.wait(math.max(0.01, S.KillKnifeDelay or 0.02) + math.random() * 0.015)
                     end
                 end
-                -- re-arm gap (Kill Knife Delay slider) + tiny human jitter,
-                -- then the loop switches back to the gun: gun -> knife xN -> gun ...
-                task.wait(math.max(0.01, S.KillKnifeDelay or 0.02) + math.random() * 0.015)
             end
         elseif S.KillComboEnabled and reachBusy then
             task.wait(0.05) -- Reach Assist is mid-hop - let it finish first
@@ -854,11 +957,12 @@ local function killComboRoundOnce()
 end
 
 -- Knife Reach Assist (busy flags are declared above the combo loop)
+-- V27: gated by RoundState.Live - no Reach Assist kills during preparation.
 task.spawn(function()
     while true do
         task.wait(0.05)
         if Library._destroyed then return end
-        if S.KillComboEnabled and S.KnifeReachAssist and not reachBusy and not comboKnifeBusy then
+        if S.KillComboEnabled and S.KnifeReachAssist and not reachBusy and not comboKnifeBusy and RoundState.Live then
             if os.clock() - reachLast >= S.KnifeReachCooldown then
                 local list = {}
                 for _, plr in ipairs(Players:GetPlayers()) do
@@ -2655,17 +2759,17 @@ Main:CreateButton({Name = "Refresh Gun Target List", Icon = "refresh-cw",
         Library:Notify("Gun target list refreshed", 3, "Gun Target", "refresh-cw")
     end})
 
-Main:CreateToggle({Name = "Kill All Gun Target (No Wall Check)", Icon = "target", Flag = "MVSD_GunTarget", Default = false,
+Main:CreateToggle({Name = "Kill All Gun (Target)", Icon = "target", Flag = "MVSD_GunTarget", Default = false,
     Callback = function(v)
         S.GunTargetEnabled = v
-        Library:Notify(v and "Gun Target ON - select a player + hold your gun: only that player is shot." or "Gun Target OFF.", 3, "Gun Target", "target")
+        Library:Notify(v and "Gun Target on, Auto hold gun during preparation" or "Gun Target Off", 3, "Gun Target", "target")
     end})
 
-Main:CreateSection("Kill All (Gun + Knife Combo)")
-local tKillCombo = Main:CreateToggle({Name = "Kill All (Gun + Knife)", Icon = "crosshair", Flag = "MVSD_KillCombo", Default = false,
+Main:CreateSection("Kill All (Reworked)")
+local tKillCombo = Main:CreateToggle({Name = "Kill All", Icon = "crosshair", Flag = "MVSD_KillCombo", Default = false,
     Callback = function(v)
         S.KillComboEnabled = v
-        Library:Notify(v and "Kill All Combo ON - gun -> knife xN -> gun (multi-target)." or "Kill All Combo OFF.", 3, "Kill All", "crosshair")
+        Library:Notify(v and "Kill All on, Auto holds fire during preparation" or "Kill All Off", 3, "Kill All", "crosshair")
     end})
 Main:CreateSlider({Name = "Kill Gun Delay", Icon = "timer", Min = 0.01, Max = 0.5, Default = 0.01, Step = 0.01, Flag = "MVSD_KillGunDelay",
     Format = function(v) return string.format("%.2fs", v) end,
@@ -2695,7 +2799,7 @@ trackConn(Players.PlayerRemoving:Connect(function()
     task.delay(1, refreshPlayerLists)
 end))
 
-Main:CreateButton({Name = "Kill All Combo (Once)", Icon = "target",
+Main:CreateButton({Name = "Kill All (Once)", Icon = "target",
     Callback = function()
         task.spawn(function()
             local done = RN.killComboRound()
@@ -2707,11 +2811,11 @@ Main:CreateButton({Name = "Kill All Combo (Once)", Icon = "target",
         end)
     end})
 
-Main:CreateSection("Kill All Reach (No Distance)")
+Main:CreateSection("Kill All Reach")
 Main:CreateToggle({Name = "Ignore Lobby / Pad Filter", Icon = "unlock", Flag = "MVSD_KillLobby", Default = true,
     Callback = function(v)
         S.KillIncludeLobby = v
-        Library:Notify(v and "Lobby filter OFF - all enemies targeted." or "Lobby filter ON - match only.", 3, "Kill Reach", "unlock")
+        Library:Notify(v and "Lobby filter Off, all enemies targeted!" or "Lobby filter on, only kill match", 3, "Kill Reach", "unlock")
     end})
 Main:CreateSlider({Name = "Kill Max Distance (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 3000, Default = 0, Step = 10, Flag = "MVSD_KillMaxDist",
     Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
@@ -2719,23 +2823,23 @@ Main:CreateSlider({Name = "Kill Max Distance (0 = Unlimited)", Icon = "gauge", M
 Main:CreateToggle({Name = "Knife Reach Assist (TP)", Icon = "navigation", Flag = "MVSD_KnifeReach", Default = false,
     Callback = function(v)
         S.KnifeReachAssist = v
-        Library:Notify(v and "Reach Assist ON - expect small camera jumps." or "Reach Assist OFF.", 3, "Kill Reach", "navigation")
+        Library:Notify(v and "Reach Assist On, expect small camera jumps" or "Reach Assist OFF.", 3, "Kill Reach", "navigation")
     end})
 Main:CreateSlider({Name = "Reach Assist Cooldown", Icon = "timer", Min = 0.2, Max = 2, Default = 0.35, Step = 0.05, Flag = "MVSD_KnifeReachCD",
     Format = function(v) return string.format("%.2fs", v) end, Callback = function(v) S.KnifeReachCooldown = v end})
 Main:CreateToggle({Name = "Allow Same Team", Icon = "users", Flag = "MVSD_KillAnyTeam", Default = false,
     Callback = function(v) S.KillAnyTeam = v end})
 
-Main:CreateSection("Throw Knife (Auto - Hold The Knife)")
+Main:CreateSection("Auto Throw Knife")
 Main:CreateToggle({Name = "Enable Throw Knife", Icon = "sword", Flag = "MVSD_ThrowKnife", Default = false,
     Callback = function(v)
         S.ThrowKnifeEnabled = v
-        Library:Notify(v and "Throw Knife ON - HOLD the knife to auto throw (no weapon swapping)." or "Throw Knife OFF.", 3, "Throw Knife", "sword")
+        Library:Notify(v and "Throw Knife ON, hold the knife to auto throw" or "Throw Knife OFF.", 3, "Throw Knife", "sword")
     end})
 Main:CreateToggle({Name = "Throw Knife WallCheck", Icon = "eye", Flag = "MVSD_ThrowKnifeWall", Default = true,
     Callback = function(v)
         S.ThrowKnifeWallCheck = v
-        Library:Notify(v and "Throw WallCheck ON - only enemies in clear line of sight." or "Throw WallCheck OFF - throws through walls too.", 3, "Throw Knife", "eye")
+        Library:Notify(v and "Throw WallCheck on, only enemies in clear line of sight" or "Throw WallCheck OFF - throws through walls too.", 3, "Throw Knife", "eye")
     end})
 Main:CreateSlider({Name = "Throw Knife Distance (0 = Unlimited)", Icon = "gauge", Min = 0, Max = 3000, Default = 0, Step = 10, Flag = "MVSD_ThrowKnifeDist",
     Format = function(v) return (v <= 0) and "UNLIMITED" or (tostring(v) .. " studs") end,
@@ -2940,6 +3044,16 @@ Mod:CreateButton({Name = "Execute Gun Cooldown", Icon = "zap",
         Library:Notify(string.format("Gun Cooldown executed: %.2fs (%d gun%s)", RN.MOD.GunCD or 0, n, n == 1 and "" or "s"), 3, "Modification", "zap")
     end})
 
+Mod:CreateSection("Throw Speed")
+Mod:CreateToggle({Name = "Throw Speed Modification", Icon = "zap", Flag = "MVSD_ThrowSpeedMod", Default = false,
+    Callback = function(v)
+        S.ThrowSpeedModEnabled = v
+        Library:Notify(v and "Throw Speed on, use slider to change it" or "Throw Speed OFF - the game's real knife speed is restored.", 3, "Throw Speed", "zap")
+    end})
+Mod:CreateSlider({Name = "Knife Throw Speed", Icon = "gauge", Min = 500, Max = 9999, Default = 1000, Step = 10, Flag = "MVSD_ThrowSpeedVal",
+    Format = function(v) return tostring(v) .. " studs/s" end,
+    Callback = function(v) S.ThrowSpeedValue = v end})
+
 Mod:CreateSection("Abilities Cooldown")
 Mod:CreateSlider({
     Name = "Dash Cooldown", Icon = "timer", Flag = "MVSD_Mod_DashCD",
@@ -2980,11 +3094,11 @@ local function bindNotify(label, state, icon)
 end
 
 Binds:CreateSection("Combat Binds")
-Binds:CreateKeybind({Name = "Kill All (Gun + Knife)", Icon = "crosshair", Flag = "Bind_KillCombo",
+Binds:CreateKeybind({Name = "Kill All", Icon = "crosshair", Flag = "Bind_KillCombo",
     CurrentKeybind = Enum.KeyCode.G,
     Callback = function()
         tKillCombo:Set(not S.KillComboEnabled)
-        bindNotify("Kill All Combo", S.KillComboEnabled, "crosshair")
+        bindNotify("Kill All", S.KillComboEnabled, "crosshair")
     end})
 Binds:CreateKeybind({Name = "Auto Shoot", Icon = "target", Flag = "Bind_AutoShoot",
     CurrentKeybind = Enum.KeyCode.Y,
@@ -3097,6 +3211,13 @@ if Window._extraCleanups then
         S.KillComboEnabled = false
         S.KnifeReachAssist = false
         S.ThrowKnifeEnabled = false
+        -- V27: restore every overridden knife ThrowSpeed on exit
+        S.ThrowSpeedModEnabled = false
+        pcall(function()
+            for t, orig in pairs(RN.origThrowSpeed or {}) do
+                if t.Parent then t:SetAttribute("ThrowSpeed", orig) end
+            end
+        end)
         RN.ESP.Enabled = false
         RN.AutoEquipGun.Enabled = false
         RN.AutoEquipKnife.Enabled = false
