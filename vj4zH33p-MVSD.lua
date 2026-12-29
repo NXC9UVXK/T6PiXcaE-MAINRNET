@@ -3094,34 +3094,13 @@ local function bindNotify(label, state, icon)
 end
 
 Binds:CreateSection("Combat Binds")
-Binds:CreateKeybind({Name = "Kill All", Icon = "crosshair", Flag = "Bind_KillCombo",
-    CurrentKeybind = Enum.KeyCode.G,
-    Callback = function()
-        tKillCombo:Set(not S.KillComboEnabled)
-        bindNotify("Kill All", S.KillComboEnabled, "crosshair")
-    end})
 Binds:CreateKeybind({Name = "Auto Shoot", Icon = "target", Flag = "Bind_AutoShoot",
     CurrentKeybind = Enum.KeyCode.Y,
     Callback = function()
         tAutoShoot:Set(not S.AutoShootEnabled)
         bindNotify("Auto Shoot", S.AutoShootEnabled, "target")
     end})
-Binds:CreateKeybind({Name = "Auto Equip Gun", Icon = "package", Flag = "Bind_AutoEquipGun",
-    CurrentKeybind = Enum.KeyCode.V,
-    Callback = function()
-        if tAutoEquipGun then
-            tAutoEquipGun:Set(not RN.AutoEquipGun.Enabled)
-            bindNotify("Auto Equip Gun", RN.AutoEquipGun.Enabled, "package")
-        end
-    end})
-Binds:CreateKeybind({Name = "Auto Equip Knife", Icon = "sword", Flag = "Bind_AutoEquipKnife",
-    CurrentKeybind = Enum.KeyCode.B,
-    Callback = function()
-        if tAutoEquipKnife then
-            tAutoEquipKnife:Set(not RN.AutoEquipKnife.Enabled)
-            bindNotify("Auto Equip Knife", RN.AutoEquipKnife.Enabled, "sword")
-        end
-    end})
+    
 Binds:CreateKeybind({Name = "Auto Unanchor", Icon = "unlock", Flag = "Bind_Unanchor",
     CurrentKeybind = Enum.KeyCode.U,
     Callback = function()
