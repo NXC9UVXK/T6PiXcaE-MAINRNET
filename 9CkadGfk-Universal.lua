@@ -289,7 +289,7 @@ local MAIN_SCRIPT_OPTIONS = {
     "🥚 Steal an Egg",
     "🚀 Untitled Upgrade Tree",
     "🎃 Survival Area 51",
-    "🔫 Murderer Vs Shiriff Duels",
+    "🔫 Murderer Vs Sheriff Duels",
 }
 
 local MAIN_SCRIPT_URLS = {
