@@ -1477,7 +1477,7 @@ local function collectSupply(names, collectAll, label)
             if not isAntiCheatSupply(obj) then table.insert(safe, obj) end
         end
         list = safe
-        if #list == 0 then notify("No real " .. label .. " on the map (AC decoys skipped)", "x-circle") return end
+        if #list == 0 then notify("No real " .. label .. " on the map, Auto bypassed!", "x-circle") return end
 
         local targets = collectAll and list or { list[math.random(1, #list)] }
         for _, obj in ipairs(targets) do
