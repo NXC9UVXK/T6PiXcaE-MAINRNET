@@ -296,13 +296,13 @@ local MAIN_SCRIPT_URLS = {
     ["👑 Zeutron [HUB]"] = "https://raw.githubusercontent.com/Zyptrue/Release/refs/heads/main/New%20Interface",
     ["🛠️ TLK Prison"] = "https://raw.githubusercontent.com/IOERHUB/CheckingV2/refs/heads/main/Protection",
     ["🎯 Area 51 Remake"] = "https://raw.githubusercontent.com/zeutronxsite/Area-51-Remake/refs/heads/main/Latest%20Version",
-    ["🚗 Jailbreak"] = "https://raw.githubusercontent.com/zeutronxsite/M6txEKBDBreak/refs/heads/main/Working",
-    ["🔪 Violence District"] = "https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/XptC65ba-MainVD.lua",
+    ["🚗 Jailbreak"] = "https://raw.githubusercontent.com/NXC9UVXK/T6PiXcaE-MAINRNET/refs/heads/main/XUMEQEaH-break.lua",
+    ["🔪 Violence District"] = "https://raw.githubusercontent.com/NXC9UVXK/T6PiXcaE-MAINRNET/refs/heads/main/dC5AK7Vb-VD.lua",
     ["🔥 Power Incremental"] = "https://raw.githubusercontent.com/IOERHUB/Power-Incremental/refs/heads/main/Working",
-    ["🥚 Steal an Egg"] = "https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/sAcfzDLt-Steal%20An%20Egg.lua",
+    ["🥚 Steal an Egg"] = "https://raw.githubusercontent.com/NXC9UVXK/T6PiXcaE-MAINRNET/refs/heads/main/LFXRhjfD-SAE.lua",
     ["🚀 Untitled Upgrade Tree"] = "https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/XoDBQiPs-Untitled%20Upg%20Tree",
     ["🎃 Survival Area 51"] = "https://raw.githubusercontent.com/NXC9UVXK/T6PiXcaE-MAINRNET/refs/heads/main/uQ3gXqhH-Area%2051.lua",
-    ["🔫 Murderer Vs Sheriff Duels"] = "https://raw.githubusercontent.com/Uo2iQnNhD/Maintenance/refs/heads/main/eyPSrASq-MVSD.lua",
+    ["🔫 Murderer Vs Sheriff Duels"] = "https://raw.githubusercontent.com/NXC9UVXK/T6PiXcaE-MAINRNET/refs/heads/main/vj4zH33p-MVSD.lua",
 }
 
 local selectedMainScript = "None"
