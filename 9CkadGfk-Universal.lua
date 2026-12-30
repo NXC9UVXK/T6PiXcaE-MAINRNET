@@ -293,7 +293,7 @@ local MAIN_SCRIPT_OPTIONS = {
 }
 
 local MAIN_SCRIPT_URLS = {
-    ["👑 Zeutron [HUB]"] = "https://raw.githubusercontent.com/Zyptrue/Release/refs/heads/main/New%20Interface",
+    ["👑 Zeutron [HUB]"] = "https://raw.githubusercontent.com/NXC9UVXK/T6PiXcaE-MAINRNET/refs/heads/main/3HJFfbbJ-Legacy.lua",
     ["🛠️ TLK Prison"] = "https://raw.githubusercontent.com/IOERHUB/CheckingV2/refs/heads/main/Protection",
     ["🎯 Area 51 Remake"] = "https://raw.githubusercontent.com/zeutronxsite/Area-51-Remake/refs/heads/main/Latest%20Version",
     ["🚗 Jailbreak"] = "https://raw.githubusercontent.com/NXC9UVXK/T6PiXcaE-MAINRNET/refs/heads/main/XUMEQEaH-break.lua",
