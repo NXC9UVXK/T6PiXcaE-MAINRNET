@@ -2086,6 +2086,7 @@ local TELEPORTS = {
     { Name = "Ice Zone", Pos = Vector3.new(171, 674, 891) },
     { Name = "Robot Zone", Pos = Vector3.new(225, 982, 1068) },
     { Name = "Prison Zone", Pos = Vector3.new(-394, 1062, 1066) }, 
+    { Name = "Volcano Zone", Pos = Vector3.new(-353, 982, 304) },
     { Name = "Reapers Room", Pos = Vector3.new(-192.62, 982.00, 279.22) },
     { Name = "Sherrif Room", Pos = Vector3.new(-492.40, 881.10, -278.16) },
     { Name = "Water Room", Pos = Vector3.new(-361.76, 971.10, -219.05) },
