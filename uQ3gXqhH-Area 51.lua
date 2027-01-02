@@ -2211,7 +2211,9 @@ local TPTab = Window:CreateTab("Teleports", "map-pin")
 
 local TELEPORTS = {
     { Name = "Lobby", Pos = Vector3.new(710.11, 1149.99, 738.18) },
+    { Name = "Shop", Pos = Vector3.new(588, 1151, 663) },
     { Name = "Ice Zone", Pos = Vector3.new(171, 674, 891) },
+    { Name = "LXF Zone", Pos = Vector3.new(-15, 883, 731 ) },
     { Name = "Robot Zone", Pos = Vector3.new(225, 982, 1068) },
     { Name = "Prison Zone", Pos = Vector3.new(-394, 1062, 1066) }, 
     { Name = "Volcano Zone", Pos = Vector3.new(-353, 982, 304) },
