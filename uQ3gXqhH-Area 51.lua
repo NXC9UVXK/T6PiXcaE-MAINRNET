@@ -31,7 +31,7 @@ local Window = Library:CreateWindow({
     Subtitle = "By Zaycapcay & Zeutron Team | " .. execName,
     Tags = {
         { Text = "Area 51", Icon = "gamepad-2", Color = Color3.fromRGB(255, 204, 0), TextColor = Color3.new(0, 0, 0) },
-        { Text = "RNET-A25 (Max)", Icon = "newspaper", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
+        { Text = "RNET-A26 (Max)", Icon = "newspaper", Color = Color3.fromRGB(46, 230, 110), TextColor = Color3.new(0, 0, 0) },
     },
     QuickBar = true, NetStatsBar = true, InfoTab = true, ToolsTab = true, ThemeTab = true, SaveLoad = true,
     ConfirmTitle = "Ro-Netrium", ConfirmSubtitle = "Close Ro-Netrium? Unsaved changes will be lost",
@@ -693,6 +693,70 @@ if Library.Flags == nil or Library.Flags.EventPanel == nil or Library.Flags.Even
     pcall(epUpdate)
 end
 
+MainTab:CreateSection("Mini-Boss Respawn")
+
+local BOSS_LIST = {
+    { short = "Reaper", model = "Reaper" },
+    { short = "Brute",  model = "Zombie Brute" },
+    { short = "Jack",   model = "Jack O' Lantern" },
+}
+local bossAlive = {}
+local bossAddedConn, bossRemovedConn = nil, nil
+
+local function bossByModel(modelName)
+    for _, b in ipairs(BOSS_LIST) do
+        if b.model == modelName then return b end
+    end
+    return nil
+end
+
+local function bossSnapshot()
+    for _, b in ipairs(BOSS_LIST) do
+        bossAlive[b.model] = (Workspace:FindFirstChild(b.model) ~= nil)
+    end
+end
+
+local function bossDisconnect()
+    if bossAddedConn then bossAddedConn:Disconnect() bossAddedConn = nil end
+    if bossRemovedConn then bossRemovedConn:Disconnect() bossRemovedConn = nil end
+end
+
+local function bossConnect()
+    if bossAddedConn then return end
+    bossSnapshot()
+    bossAddedConn = Workspace.ChildAdded:Connect(function(child)
+        if Library._destroyed or not child then return end
+        local b = bossByModel(child.Name)
+        if b and not bossAlive[b.model] then
+            bossAlive[b.model] = true
+            pcall(function()
+                Library:Notify(b.short .. " Boss has spawned!", 8, "Ro-netrium", "skull")
+            end)
+        end
+    end)
+    bossRemovedConn = Workspace.ChildRemoved:Connect(function(child)
+        if Library._destroyed or not child then return end
+        local b = bossByModel(child.Name)
+        if b and bossAlive[b.model] then
+            bossAlive[b.model] = false
+            pcall(function()
+                Library:Notify(b.short .. " Boss telah dibunuh!", 8, "Ro-netrium", "swords")
+            end)
+        end
+    end)
+end
+
+MainTab:CreateToggle({
+    Name = "Boss Spawn/Kill Notification (Reaper - Brute - Jack)", Icon = "skull", Flag = "BossNotify", Default = true,
+    Callback = function(v)
+        if v then bossConnect() else bossDisconnect() end
+    end,
+})
+
+if Library.Flags == nil or Library.Flags.BossNotify == nil or Library.Flags.BossNotify == true then
+    bossConnect()
+end
+
 MainTab:CreateSection("Supply Detector")
 local SUPPLY_NAMES = { "SupplyCrate", "SupplyBall" }
 local SUPPLY_SPAWN_INTERVAL = 180
@@ -972,40 +1036,104 @@ MiscTab:CreateButton({
     end,
 })
 
-MiscTab:CreateSection("Movement (CFrame - Anti-Cheat Safe)")
+MiscTab:CreateSection("Movement (HookMethod - Anti-Cheat Safe)")
 
-local cfSpeedOn, cfSpeedVal = false, 50
+-- V26: Movement speed memakai HookMethod (hookmetamethod __index).
+-- WalkSpeed asli diset tinggi (slider 1-1000), tetapi setiap script game
+-- yang membaca Humanoid.WalkSpeed akan melihat nilai 16 (default normal),
+-- jadi anti-cheat client tidak mendeteksi perubahan kecepatan.
+-- Fly tetap memakai CFrame (tidak diubah), sesuai permintaan.
+local hmSpeedOn, hmSpeedVal = false, 50
+local hmOldIndex = nil
+local hmHum = nil
+local hmCharAdded = nil
+local HM_SPOOF_WALKSPEED = 16
 
-local cfConn = RunService.Heartbeat:Connect(function(dt)
-    if not cfSpeedOn or Library._destroyed then return end
-    local char = getChar()
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not (hum and hrp) then return end
-    if hum.Sit then return end
-    if hum.MoveDirection.Magnitude > 0 then
-        local extra = math.max(0, cfSpeedVal - 16)
-        hrp.CFrame = hrp.CFrame + (hum.MoveDirection * extra * math.min(dt, 0.1))
+local function hmRefreshHumanoid()
+    hmHum = nil
+    local c = getChar()
+    if c then
+        hmHum = c:FindFirstChildOfClass("Humanoid")
     end
-end)
+end
+
+local function hmApplySpeed()
+    if hmSpeedOn and hmHum and hmHum.Parent then
+        pcall(function() hmHum.WalkSpeed = hmSpeedVal end)
+    end
+end
+
+local function hmHookIndex()
+    if hmOldIndex then return true end
+    if type(hookmetamethod) ~= "function" then
+        notify("hookmetamethod is not supported on this executor", "x-circle")
+        return false
+    end
+    local ok, res = pcall(function()
+        local nc = (type(newcclosure) == "function" and newcclosure) or function(f) return f end
+        return hookmetamethod(game, "__index", nc(function(self, key)
+            if hmSpeedOn and key == "WalkSpeed" and self == hmHum then
+                return HM_SPOOF_WALKSPEED
+            end
+            return hmOldIndex(self, key)
+        end))
+    end)
+    if ok and res ~= nil then
+        hmOldIndex = res
+        return true
+    end
+    notify("Failed to hook __index for speed", "x-circle")
+    return false
+end
 
 MiscTab:CreateToggle({
-    Name = "CFrame Speed", Icon = "gauge", Flag = "CFrameSpeed", Default = false,
+    Name = "HookMethod Speed (Anti-Cheat reads 16)", Icon = "gauge", Flag = "HookMethodSpeed", Default = false,
     Callback = function(v)
-        cfSpeedOn = v
+        hmSpeedOn = v
         if v then
-            Library.Movement:SetWalkSpeedActive(false)
+            if not hmHookIndex() then
+                hmSpeedOn = false
+                task.delay(0.2, function()
+                    local el = Library._elements and Library._elements["HookMethodSpeed"]
+                    if el and el.Object and el.Object.Set then
+                        pcall(function() el.Object:Set(false) end)
+                    end
+                end)
+                return
+            end
+            pcall(function() Library.Movement:SetWalkSpeedActive(false) end)
             local el = Library._elements and Library._elements["QB_WalkSpeed"]
             if el and el.Object then pcall(function() el.Object:Set(false) end) end
-            notify("CFrame Speed ON (WalkSpeed stays 16)", "check-circle")
+            hmRefreshHumanoid()
+            hmApplySpeed()
+            StartLoop("HookMethodSpeedKeep", 0.25, hmApplySpeed)
+            if hmCharAdded then hmCharAdded:Disconnect() end
+            hmCharAdded = LocalPlayer.CharacterAdded:Connect(function(char)
+                task.wait(0.3)
+                if Library._destroyed or not hmSpeedOn then return end
+                hmRefreshHumanoid()
+                hmApplySpeed()
+            end)
+            notify("HookMethod Speed ON - Anti-Cheat reads 16, real speed " .. hmSpeedVal, "check-circle")
+        else
+            StopLoop("HookMethodSpeedKeep")
+            if hmCharAdded then hmCharAdded:Disconnect() hmCharAdded = nil end
+            hmRefreshHumanoid()
+            if hmHum and hmHum.Parent then
+                pcall(function() hmHum.WalkSpeed = HM_SPOOF_WALKSPEED end)
+            end
+            notify("HookMethod Speed OFF - WalkSpeed restored to 16", "info")
         end
     end,
 })
 
 MiscTab:CreateSlider({
-    Name = "CFrame Speed Value", Icon = "gauge", Flag = "CFrameSpeedValue",
-    Min = 16, Max = 300, Default = 50, Step = 1,
-    Callback = function(v) cfSpeedVal = v end,
+    Name = "HookMethod Speed Value", Icon = "gauge", Flag = "HookMethodSpeedValue",
+    Min = 1, Max = 1000, Default = 50, Step = 1,
+    Callback = function(v)
+        hmSpeedVal = v
+        hmApplySpeed()
+    end,
 })
 
 local noclipConn = nil
@@ -2146,8 +2274,13 @@ supplyACToggle:Set(true)
 
 if Window._extraCleanups then
     table.insert(Window._extraCleanups, function()
-        cfSpeedOn = false
-        pcall(function() if cfConn then cfConn:Disconnect() end end)
+        hmSpeedOn = false
+        StopLoop("HookMethodSpeedKeep")
+        if hmCharAdded then pcall(function() hmCharAdded:Disconnect() end) hmCharAdded = nil end
+        pcall(function()
+            if hmHum and hmHum.Parent then hmHum.WalkSpeed = HM_SPOOF_WALKSPEED end
+        end)
+        bossDisconnect()
         StopLoop("PlayerESPUpdate")
         if playerESPAddedConn then pcall(function() playerESPAddedConn:Disconnect() end) playerESPAddedConn = nil end
         if playerESPRemovingConn then pcall(function() playerESPRemovingConn:Disconnect() end) playerESPRemovingConn = nil end
